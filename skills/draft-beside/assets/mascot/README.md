@@ -9,4 +9,4 @@ To add one, put your images in `src/`, one per state (a still PNG or an animated
 - `done`: a reply from Claude
 - `fail`: a send error or a pending approval
 
-Then run `python3 build.py` (needs ImageMagick). It writes `frames/` and `frames.json`, which `collab.vim` loads on start.
+Then run `python3 scripts/build-mascot.py` from the skill folder (needs ImageMagick). It writes `frames/` and `frames.json`, which `collab.vim` loads on start.

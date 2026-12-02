@@ -24,7 +24,8 @@ set ttimeout ttimeoutlen=50
 " Claude's pane, set by open-draft.sh; messages go there with `herdr agent prompt`
 let s:agent = $COLLAB_AGENT_PANE
 let s:herdr = executable('herdr') ? 'herdr' : $HERDR_BIN_PATH
-let s:skill_dir = expand('<sfile>:p:h')
+" Skill root: this file lives in <root>/vim/
+let s:root = fnamemodify(expand('<sfile>:p:h'), ':h')
 let s:reply_mtime = -2
 let s:preview_on = 0
 let s:pending = []
@@ -64,7 +65,7 @@ function! s:TogglePreview() abort
   call s:AutoSave()
   let l:args = filereadable(s:PreviewFile()) ? ['off', expand('%:p')]
         \ : ['on', expand('%:p'), s:agent, $HERDR_PANE_ID]
-  call job_start(['bash', s:skill_dir . '/preview.sh'] + l:args, {'out_io': 'null', 'err_io': 'null'})
+  call job_start(['bash', s:root . '/scripts/preview.sh'] + l:args, {'out_io': 'null', 'err_io': 'null'})
 endfunction
 
 " Short notices (send problems, no reply yet) use the same box as replies
@@ -176,7 +177,7 @@ endfunction
 
 function! s:SendLogo() abort
   let l:logo = get(s:logos, s:Dest(), [])
-  let l:file = empty(l:logo) ? '' : s:skill_dir . '/logos/' . l:logo[0]
+  let l:file = empty(l:logo) ? '' : s:root . '/assets/logos/' . l:logo[0]
   if l:file ==# '' || !filereadable(l:file)
     return
   endif
@@ -186,7 +187,7 @@ function! s:SendLogo() abort
 endfunction
 
 " ── mascot beside the box title (flipbook over kitty placeholders) ─────────
-" mascot/frames.json lists each state's frames and delays (ms). Every frame is
+" assets/mascot/frames.json lists each state's frames and delays (ms). Every frame is
 " sent once as its own image; a 2-cell overlay popup sits on the box's top
 " border and is recoloured to the next frame's image id on a timer. The overlay
 " follows the box as it moves and closes with it.
@@ -198,7 +199,7 @@ let s:mascot_frame = 0
 let s:mascot_timer = 0
 
 function! s:MascotLoad() abort
-  let l:f = s:skill_dir . '/mascot/frames.json'
+  let l:f = s:root . '/assets/mascot/frames.json'
   if !filereadable(l:f)
     return
   endif
@@ -207,7 +208,7 @@ function! s:MascotLoad() abort
   for l:m in values(s:mascot)
     let l:m.ids = []
     for l:png in l:m.frames
-      call s:SendImage(s:skill_dir . '/mascot/' . l:png, l:id, get(l:m, 'cols', 2))
+      call s:SendImage(s:root . '/assets/mascot/' . l:png, l:id, get(l:m, 'cols', 2))
       exe printf('hi CollabM%x cterm=NONE gui=NONE guifg=#%06x guibg=NONE', l:id, l:id)
       call add(l:m.ids, l:id)
       let l:id += 1

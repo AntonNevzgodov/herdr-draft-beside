@@ -1,15 +1,15 @@
 ---
-name: draft-together
-description: Live co-editing of a draft with the user in a vim pane inside herdr, for any destination (chat message, Linear comment or doc, email); the user talks to Claude from vim. Use when the user says "draft together", asks to draft a message, comment, doc or email together in a shared editor, or invokes /draft-together.
+name: draft-beside
+description: Live co-editing of a draft with the user in a vim pane beside Claude inside herdr, for any destination (chat message, Linear comment or doc, email); the user talks to Claude from vim. Use when the user says "draft beside", "draft together", asks to draft a message, comment, doc or email together in a shared editor, or invokes /draft-beside.
 ---
 
-# Draft together
+# Draft beside
 
-The user and Claude edit the same file at once: the user in vim in a herdr pane, Claude with Read/Edit/Write. `collab.vim` (in this skill's directory) reloads Claude's edits every 300ms, autosaves the user's edits silently, and sends the user's requests to this Claude pane as ordinary prompts via `herdr agent prompt`. Claude's short replies go to a reply file that vim shows as a popup.
+The user and Claude edit the same file at once: the user in vim in a herdr pane, Claude with Read/Edit/Write. `vim/collab.vim` reloads Claude's edits every 300ms, autosaves the user's edits silently, and sends the user's requests to this Claude pane as ordinary prompts via `herdr agent prompt`. Claude's short replies go to a reply file that vim shows as a popup.
 
 ## Requirements
 
-- Run `test "${HERDR_ENV:-}" = 1`. If it fails, Claude is not inside herdr: create the file anyway and tell the user to open it with `vim -Nu ~/.claude/skills/draft-together/collab.vim '<file>'` (requests from vim will not reach Claude; they say "edited" in chat instead).
+- Run `test "${HERDR_ENV:-}" = 1`. If it fails, Claude is not inside herdr: create the file anyway and tell the user to open it with `vim -Nu "${CLAUDE_SKILL_DIR}/vim/collab.vim" '<file>'` (requests from vim will not reach Claude; they say "edited" in chat instead).
 - Load the `herdr` skill rules for any pane work beyond what the script does.
 
 ## Destinations
@@ -43,13 +43,13 @@ If the destination or the target (channel, person, issue, doc title) is still un
 ## Opening a draft
 
 1. Write the initial content (or an empty file) to `<scratchpad>/<file name>`.
-2. Run `bash ~/.claude/skills/draft-together/open-draft.sh "<full path>"`. It prints the new pane ID, refuses names without a known destination prefix, labels the pane `✎ draft` (vim shows the full name in a coloured header), and links vim to this Claude pane. The first draft splits the Claude pane right; further drafts stack down the right column. Focus stays on the Claude pane.
+2. Run `"${CLAUDE_SKILL_DIR}/scripts/open-draft.sh" "<full path>"`. It prints the new pane ID, refuses names without a known destination prefix, labels the pane `✎ draft` (vim shows the full name in a coloured header), and links vim to this Claude pane. The first draft splits the Claude pane right; further drafts stack down the right column. Focus stays on the Claude pane.
 3. When more than one draft is open, tell the user which pane holds which.
 4. The first time in a session, tell the user the keys in one line: select + `Enter` = ask about it, `Enter` = note on the whole draft, `Tab` = last reply, `:w` = look at my edits, `u` undoes Claude's edit, and for Linear drafts `Ctrl-P` = preview.
 
 ## Preview (Linear drafts)
 
-`Ctrl-P` in vim runs `preview.sh`: a glow pane takes the Claude pane's place and the Claude pane moves to a side tab labelled `⏸ claude (preview)`. Claude keeps running there, so requests from vim and replies (vim popups) work as usual, and glow reloads on every save. `Ctrl-P` again, or `q`/`Ctrl-C` in glow, moves Claude back to the same spot. While `.<name>.preview` exists next to a draft the preview is on: don't open new drafts then (they would land in the side tab); finish or ask the user to leave preview first. If the glow pane is closed some other way, Claude stays in the side tab; move it back with `herdr pane move <claude-pane> --tab <original tab> --split right --target-pane <a pane there>` or tell the user to drag it back.
+`Ctrl-P` in vim runs `scripts/preview.sh`: a glow pane takes the Claude pane's place and the Claude pane moves to a side tab labelled `⏸ claude (preview)`. Claude keeps running there, so requests from vim and replies (vim popups) work as usual, and glow reloads on every save. `Ctrl-P` again, or `q`/`Ctrl-C` in glow, moves Claude back to the same spot. While `.<name>.preview` exists next to a draft the preview is on: don't open new drafts then (they would land in the side tab); finish or ask the user to leave preview first. If the glow pane is closed some other way, Claude stays in the side tab; move it back with `herdr pane move <claude-pane> --tab <original tab> --split right --target-pane <a pane there>` or tell the user to drag it back.
 
 ## Messages from vim
 

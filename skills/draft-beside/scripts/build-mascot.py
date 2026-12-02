@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """Build the mascot frames vim shows beside the Claude box title.
 
-Sources in src/: idle.png, working.gif, done.gif, fail.png (any of them may be
+Sources in assets/mascot/src/: idle.png, working.gif, done.gif, fail.png (any of them may be
 a still or an animated GIF). All frames of a source are cropped to the one box
 that holds the content of every frame (so animations don't jiggle), then padded
 to the slot's shape, centred, so the mascot fills the slot without cropping.
 Near-body shades are snapped to one orange, and every frame is scaled here to
 the slot's exact pixel size, so the terminal shows them 1:1 and all mascots get
 the same colour regardless of their source resolution.
-Writes frames/*.png and frames.json:
+Writes assets/mascot/frames/*.png and assets/mascot/frames.json:
 {"<state>": {"frames": ["frames/<state>-00.png", ...], "delays": [ms, ...]}}
 
-Run after replacing a source: python3 build.py
+Run after replacing a source: python3 scripts/build-mascot.py
 """
 import glob
 import json
 import os
 import subprocess
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "mascot"))
 STATES = ["idle", "working", "done", "fail"]
 # Slot is COLS x 1 cells; 16x31 px is the measured cell size in Ghostty here
 COLS = 3

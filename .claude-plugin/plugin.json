@@ -1,0 +1,13 @@
+{
+  "name": "draft-beside",
+  "version": "0.1.0",
+  "description": "Co-write a draft live with Claude Code: you in vim in a herdr pane, Claude editing the same file beside you.",
+  "author": {
+    "name": "Anton Nevzgodov",
+    "url": "https://github.com/AntonNevzgodov"
+  },
+  "homepage": "https://github.com/AntonNevzgodov/herdr-draft-beside",
+  "repository": "https://github.com/AntonNevzgodov/herdr-draft-beside",
+  "license": "MIT",
+  "keywords": ["herdr", "vim", "drafting", "co-editing", "writing"]
+}

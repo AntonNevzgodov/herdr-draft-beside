@@ -1,0 +1,15 @@
+{
+  "name": "herdr-draft-beside",
+  "description": "Claude Code plugins for co-writing with Claude inside herdr.",
+  "owner": {
+    "name": "Anton Nevzgodov",
+    "url": "https://github.com/AntonNevzgodov"
+  },
+  "plugins": [
+    {
+      "name": "draft-beside",
+      "source": "./",
+      "description": "Co-write a draft live with Claude Code: you in vim in a herdr pane, Claude editing the same file beside you."
+    }
+  ]
+}
