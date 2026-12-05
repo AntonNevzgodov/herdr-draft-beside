@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Makes sure every [draft] request from vim gets a reply file before Claude
+# Makes sure every [draft] request from the editor gets a reply file before Claude
 # stops. UserPromptSubmit records the draft a request names, PostToolUse
 # clears it once a tool call writes that draft's .<name>.reply, and Stop sends
 # Claude back once to write any reply still missing.
@@ -50,6 +50,6 @@ case "$event" in
       exit 0
     fi
     names="$(sed 's/.*/"&"/' "$state" | paste -sd ',' - | sed 's/,/, /g')"
-    jq -n --arg names "$names" '{decision: "block", reason: ("No reply written yet for the draft request from vim about " + $names + ". Write the one-to-three-line reply to .<name>.reply next to each draft, as the draft-beside skill describes, then finish.")}'
+    jq -n --arg names "$names" '{decision: "block", reason: ("No reply written yet for the draft request from the editor about " + $names + ". Write the one-to-three-line reply to .<name>.reply next to each draft, as the draft-beside skill describes, then finish.")}'
     ;;
 esac

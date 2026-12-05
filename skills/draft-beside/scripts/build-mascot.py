@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the mascot frames vim shows beside the Claude box title.
+"""Build the mascot frames the editor shows beside the Claude box title.
 
 Sources in assets/mascot/src/: idle.png, working.gif, done.gif, fail.png (any of them may be
 a still or an animated GIF). All frames of a source are cropped to the one box

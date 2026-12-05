@@ -24,7 +24,7 @@ The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.m
 
 ## In the editor
 
-The editor is modeless: you're always typing, and the usual macOS keys work (Shift+arrows select, Option+arrows move by word, Cmd+arrows to the line start/end, Option/Cmd+Backspace, Cmd+C/X/V, Cmd+Z / Cmd+Shift+Z, Cmd+F to find with Cmd+G / Cmd+Shift+G or F3 / Shift+F3 for the next / previous match). Typing over a selection replaces it.
+The editor is modeless: you're always typing, and the usual macOS keys work (Shift+arrows select, Option+arrows move by word, Cmd+arrows to the line start/end, Option/Cmd+Backspace, Cmd+C/X/V, Cmd+Z / Cmd+Shift+Z, Cmd+F to find with Cmd+G / Cmd+Shift+G or F3 / Shift+F3 for the next / previous match). Typing over a selection replaces it. Some of the Cmd keys need a line of terminal setup first; see [Terminal setup](#terminal-setup).
 
 | Key | Does |
 |---|---|
@@ -40,9 +40,10 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 
 - Claude Code running in a herdr pane (tested with herdr 0.9.5)
 - Neovim 0.12 or newer and `jq` (without them, a draft pane offers to have Claude install them)
+- A terminal that passes Cmd and Option keys through to herdr (tested with [Ghostty](https://ghostty.org); see [Terminal setup](#terminal-setup))
 - macOS for the email destination (`pbcopy`)
+- For the finishing steps: the Slack, Linear and Notion Claude connectors for those destinations, and the [GitHub CLI](https://cli.github.com) (`gh`) for GitHub
 - Optional: [glow](https://github.com/charmbracelet/glow) for the preview; a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick to build mascot frames
-- For the Slack and Linear finishing steps, the matching Claude connectors (Slack, Linear)
 
 ## Install
 
@@ -51,13 +52,37 @@ As a Claude Code plugin:
 ```
 /plugin marketplace add AntonNevzgodov/herdr-draft-beside
 /plugin install draft-beside@herdr-draft-beside
+/reload-plugins
+```
+
+To update later:
+
+```
+/plugin marketplace update herdr-draft-beside
+/reload-plugins
 ```
 
 Or as a plain skill: copy or symlink `skills/draft-beside` to `~/.claude/skills/draft-beside`. A plain skill has no hooks, so nothing checks that each request gets its reply.
 
+## Terminal setup
+
+Ghostty keeps a few Cmd keys for itself (undo, redo, find, find next and previous), so the editor never sees them. To hand them to the editor, add to Ghostty's config (`~/.config/ghostty/config`, or `~/Library/Application Support/com.mitchellh.ghostty/config.ghostty` on macOS):
+
+```
+keybind = cmd+z=unbind
+keybind = cmd+shift+z=unbind
+keybind = cmd+f=unbind
+keybind = cmd+g=unbind
+keybind = cmd+shift+g=unbind
+```
+
+This also turns those keys off in your other Ghostty panes and windows, where Ghostty's search and undo then aren't on Cmd. Without it, use Ctrl+Z / Ctrl+Shift+Z to undo and redo, and F3 / Shift+F3 for the next / previous match; find itself has no other key. Other terminals are untested; any that already passes these keys through needs nothing.
+
 ## Use
 
-Ask Claude to draft something together, for example "let's draft a reply in #general beside me", or run `/draft-beside:draft-beside` (`/draft-beside` when installed as a plain skill). Claude creates the draft, opens it in an editor pane to its right, and you both start editing.
+Ask Claude to draft something together, for example "draft beside: a reply in #general", or run `/draft-beside:draft-beside` (`/draft-beside` when installed as a plain skill). Claude creates the draft, opens it in an editor pane to its right, and you both start editing. Further drafts stack below the first one.
+
+The first time, the pane may say that it needs Neovim 0.12 or newer or `jq`. Press Enter and Claude installs what's missing (with Homebrew on macOS); the editor opens by itself once it's there. Esc closes the pane instead.
 
 ## Icons
 

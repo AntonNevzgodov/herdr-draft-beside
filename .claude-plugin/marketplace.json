@@ -9,7 +9,7 @@
     {
       "name": "draft-beside",
       "source": "./",
-      "description": "Co-write a draft live with Claude Code: you in vim in a herdr pane, Claude editing the same file beside you."
+      "description": "Co-write a draft live with Claude Code: you in a modeless Neovim editor in a herdr pane, Claude editing the same file beside you."
     }
   ]
 }
