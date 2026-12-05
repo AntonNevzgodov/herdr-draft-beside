@@ -170,6 +170,20 @@ function M.quit()
   vim.cmd.qall()
 end
 
+-- A short message on the bottom line that clears itself after `ms`
+-- (default 3 s), unless a newer flash has replaced it by then
+local flashes = 0
+function M.flash(msg, hl, ms)
+  flashes = flashes + 1
+  local id = flashes
+  vim.api.nvim_echo({ { msg, hl or 'Normal' } }, true, {})
+  vim.defer_fn(function()
+    if flashes == id then
+      vim.api.nvim_echo({ { '' } }, false, {})
+    end
+  end, ms or 3000)
+end
+
 -- opts: exclude(win) -> true for windows that stay out of always-insert and
 -- undo splitting (in addition to floating windows); before_quit() runs
 -- before Ctrl+Q quits

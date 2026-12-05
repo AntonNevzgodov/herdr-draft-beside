@@ -134,8 +134,9 @@ return function()
     { desc = 'Ctrl+Y / Cmd+Shift+Z redo', lhs = { '<C-y>', '<D-S-z>', '<D-Z>' }, typing = redo, selecting = drop('cursor', redo), normal = redo },
 
     -- ── commands ──
-    { desc = 'Ctrl+S / Cmd+S save', lhs = { '<C-s>', '<D-s>' }, typing = '<Cmd>write<CR>', selecting = '<Cmd>write<CR>',
-      normal = '<Cmd>write<CR>' },
+    -- Saved without the file report Neovim prints; errors still show
+    { desc = 'Ctrl+S / Cmd+S save', lhs = { '<C-s>', '<D-s>' }, typing = '<Cmd>silent write<CR>',
+      selecting = '<Cmd>silent write<CR>', normal = '<Cmd>silent write<CR>' },
     { desc = 'Ctrl+Q quit', lhs = '<C-q>', typing = cmd(m.quit), selecting = cmd(m.quit), normal = cmd(m.quit) },
     { desc = 'Ctrl+F / Cmd+F find', lhs = { '<C-f>', '<D-f>' }, typing = open_find, selecting = open_find_on_selection },
     entry({ desc = 'Cmd+G / F3 next match', lhs = { '<D-g>', '<F3>' } }, find_step(true)),

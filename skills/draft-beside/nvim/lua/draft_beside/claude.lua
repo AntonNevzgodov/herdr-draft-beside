@@ -346,11 +346,6 @@ local function check_reload()
       end)
     end
   end
-  local msg = 'Reloaded: Claude edited the draft (Ctrl+Z undoes it)'
-  if vim.o.columns - 12 < #msg then
-    msg = 'Reloaded (Ctrl+Z undoes it)'
-  end
-  d.warn(msg)
 end
 
 function M.poll()

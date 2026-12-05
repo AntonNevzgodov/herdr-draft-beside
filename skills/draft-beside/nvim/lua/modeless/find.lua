@@ -104,7 +104,7 @@ function M.on_change(ev)
 end
 
 local function notice(msg, hl)
-  api.nvim_echo({ { msg, hl } }, msg ~= '', {})
+  require('modeless').flash(msg, hl)
 end
 
 local function selecting()

@@ -37,6 +37,9 @@ vim.opt.fillchars:append({ eob = ' ', stl = '─', stlnc = '─' })
 vim.opt.shortmess:append('W')
 -- The ask box has no status line, so the ruler would show below it
 vim.o.ruler = false
+-- Keys of a command being typed would show at the bottom right; with
+-- modeless keys there are none worth showing, only stray characters
+vim.o.showcmd = false
 -- Esc must register at once (ask box, dropping a selection)
 vim.o.ttimeout = true
 vim.o.ttimeoutlen = 50

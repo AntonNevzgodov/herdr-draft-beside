@@ -918,10 +918,15 @@ end)
 T.test('text destination: header label, target and gist', function()
   local d = require('draft_beside.draft')
   local look = require('draft_beside.look')
-  local path = vim.api.nvim_buf_get_name(d.buf)
-  vim.api.nvim_buf_set_name(d.buf, vim.fn.fnamemodify(path, ':h') .. '/text github#42 (spec note).md')
-  local header = look.header()
-  vim.api.nvim_buf_set_name(d.buf, path)
+  -- The draft's path stands in for another file name; renaming the buffer
+  -- itself would leave Neovim refusing a plain :write afterwards
+  local real = d.path
+  d.path = function()
+    return vim.fn.fnamemodify(real(), ':h') .. '/text github#42 (spec note).md'
+  end
+  local ok, header = pcall(look.header)
+  d.path = real
+  assert(ok, header)
   T.eq(true, header:find('TEXT', 1, true) ~= nil and header:find('github#42', 1, true) ~= nil
     and header:find('spec note', 1, true) ~= nil, 'header ' .. header)
   T.eq({ 'TEXT', '#b0b4bc' }, d.dests.text, 'text destination')
@@ -962,5 +967,13 @@ T.test('ask box: one column of padding each side, height includes the cursor slo
     local view = api.nvim_win_call(b.win, vim.fn.winsaveview)
     T.eq({ 1, 0 }, { view.topline, view.skipcol or 0 }, n .. ' characters: nothing scrolled out of view')
   end
+end)
+T.test('Ctrl+S / Cmd+S save without printing the file report', function()
+  T.set('saved text|')
+  vim.cmd('messages clear')
+  T.press('<D-s>')
+  local msgs = vim.fn.execute('messages')
+  T.eq(nil, msgs:find('%d+L, %d+B'), 'no file report: ' .. msgs)
+  T.eq({ 'saved text' }, vim.fn.readfile(path), 'file written')
 end)
 T.run('draft client')

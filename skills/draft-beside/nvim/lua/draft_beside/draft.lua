@@ -48,8 +48,9 @@ function M.wins()
   return M.valid() and vim.fn.win_findbuf(M.buf) or {}
 end
 
+-- A short notice on the bottom line that clears itself after a few seconds
 function M.warn(msg)
-  vim.api.nvim_echo({ { msg, 'WarningMsg' } }, false, {})
+  require('modeless').flash(msg, 'WarningMsg')
 end
 
 return M
