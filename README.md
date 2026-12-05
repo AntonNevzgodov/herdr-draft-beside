@@ -8,17 +8,19 @@ A draft is a chat message, a Linear comment or doc, or an email. The destination
 
 ```
              draft file (.md) ◄── both sides read and write ──►
- ┌──────────┐                                          ┌──────────┐
- │ vim pane │ ── herdr agent prompt "[draft] …" ─────► │  Claude  │
- │          │ ◄── .<name>.reply (short reply popup) ── │   pane   │
- │          │ ◄── herdr agent status (working box) ─── │          │
- └──────────┘                                          └──────────┘
+ ┌──────────┐                                            ┌──────────┐
+ │ vim pane │ ── bridge.sh send "[draft] …" ───────────► │  Claude  │
+ │          │ ◄── .<name>.reply (short reply popup) ──── │   pane   │
+ │          │ ◄── bridge.sh watch (status, working box)  │          │
+ └──────────┘                                            └──────────┘
 ```
 
 - The file on disk is the only shared state. vim reloads Claude's edits within 300 ms and autosaves yours silently; `:w` is the explicit "look at this" signal.
-- Requests from vim reach Claude as ordinary prompts through `herdr agent prompt`, in a fixed `[draft] …` format the skill teaches Claude to handle.
+- Requests from vim reach Claude as ordinary prompts, in a fixed `[draft] …` format the skill teaches Claude to handle. `scripts/bridge.sh` is the editor's only link to Claude's pane: `send` checks Claude is ready and sends the prompt through herdr, `watch` streams Claude's status.
 - Claude answers each request in one to three lines, written to a reply file that vim shows in a box. A plugin Stop hook sends Claude back if it finishes a request without writing that reply.
-- While Claude works on a request, the same box shows "✻ Working… (12s)". The status comes from herdr's pushed agent events; Claude's screen is never read.
+- While Claude works on a request, the same box shows "✻ Working… (12s)". The status comes from herdr's agent status; Claude's screen is never read.
+
+The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.md), so another editor can stand in for vim.
 
 ## In the editor
 

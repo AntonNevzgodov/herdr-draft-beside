@@ -21,11 +21,11 @@ set showcmd
 " Esc must register at once (popup prompt, leaving insert mode)
 set ttimeout ttimeoutlen=50
 
-" Claude's pane, set by open-draft.sh; messages go there with `herdr agent prompt`
-let s:agent = $COLLAB_AGENT_PANE
-let s:herdr = executable('herdr') ? 'herdr' : $HERDR_BIN_PATH
+" Claude's pane, set by open-draft.sh; scripts/bridge.sh is the only link to it
+let s:agent = $DRAFT_AGENT_PANE
 " Skill root: this file lives in <root>/vim/
 let s:root = fnamemodify(expand('<sfile>:p:h'), ':h')
+let s:bridge = s:root . '/scripts/bridge.sh'
 let s:reply_mtime = -2
 let s:preview_on = 0
 let s:pending = []
@@ -276,13 +276,9 @@ function! CollabHeader() abort
 endfunction
 set tabline=%!CollabHeader()
 
-" ── Claude's live state, pushed by herdr, feeds the working box ────────────
-" herdr pushes the Claude pane's status changes over its socket; one
-" `agent get` on connect fills in the status before the first change.
+" ── Claude's live state, from `bridge.sh watch`, feeds the working box ─────
+" The watcher prints Claude's status once and then on every change.
 let s:agent_state = ''
-let s:ev_ch = 0
-let s:ev_open = 0
-let s:ev_retry = 0
 " This draft follows Claude only between its own request and Claude finishing,
 " so requests from the Claude pane or other drafts don't show up here.
 " s:seen_busy guards the moment before Claude picks the request up.
@@ -290,60 +286,13 @@ let s:awaiting = 0
 let s:seen_busy = 0
 let s:awaiting_since = 0
 
-" ch_open rejects 'waittime' for unix sockets
-function! s:EvConnect(...) abort
-  let s:ev_retry = 0
-  if s:ev_open || s:agent ==# '' || $HERDR_SOCKET_PATH ==# ''
+function! s:Watch(...) abort
+  if s:agent ==# ''
     return
   endif
-  let s:ev_ch = ch_open('unix:' . $HERDR_SOCKET_PATH, {'mode': 'nl',
-        \ 'callback': function('s:EvMsg'), 'close_cb': function('s:EvClosed')})
-  if ch_status(s:ev_ch) !=# 'open'
-    call s:EvRetry()
-    return
-  endif
-  let s:ev_open = 1
-  call ch_sendraw(s:ev_ch, json_encode({'id': 'collab', 'method': 'events.subscribe',
-        \ 'params': {'subscriptions': [{'type': 'pane.agent_status_changed', 'pane_id': s:agent}]}}) . "\n")
-  let s:get_out = []
-  call job_start([s:herdr, 'agent', 'get', s:agent], {
-        \ 'out_cb': {ch, msg -> add(s:get_out, msg)}, 'err_io': 'null',
-        \ 'exit_cb': function('s:AgentGot')})
-endfunction
-
-function! s:EvRetry() abort
-  if !s:ev_retry
-    let s:ev_retry = timer_start(2000, function('s:EvConnect'))
-  endif
-endfunction
-
-" herdr closes a subscription that falls behind; reconnecting resyncs it
-function! s:EvClosed(ch) abort
-  let s:ev_open = 0
-  call s:EvRetry()
-endfunction
-
-function! s:EvMsg(ch, msg) abort
-  try
-    let l:m = json_decode(a:msg)
-  catch
-    return
-  endtry
-  if type(l:m) != v:t_dict
-    return
-  elseif get(l:m, 'event', '') ==# 'pane.agent_status_changed'
-    call s:SetState(get(l:m.data, 'agent_status', ''))
-  elseif has_key(l:m, 'error')
-    call ch_close(a:ch)
-    call s:EvClosed(a:ch)
-  endif
-endfunction
-
-function! s:AgentGot(job, status) abort
-  try
-    call s:SetState(json_decode(join(s:get_out, ''))['result']['agent']['agent_status'])
-  catch
-  endtry
+  call job_start(['bash', s:bridge, 'watch', s:agent], {
+        \ 'out_cb': {ch, msg -> s:SetState(trim(msg))}, 'err_io': 'null',
+        \ 'exit_cb': {job, status -> timer_start(2000, function('s:Watch'))}})
 endfunction
 
 function! s:SetState(state) abort
@@ -572,17 +521,18 @@ function! s:Flush() abort
     return
   endif
   let s:err = []
-  " Follow Claude from before the prompt goes out: herdr can push "working"
-  " before this job's exit callback runs
+  " Follow Claude from before the prompt goes out: the watcher can report
+  " "working" before this job's exit callback runs
   let [s:awaiting, s:seen_busy, s:awaiting_since] = [1, 0, reltimefloat(reltime())]
   " The box's timer counts from sending, like Claude Code's own
   let s:work_start = localtime()
-  call job_start([s:herdr, 'agent', 'prompt', s:agent, s:pending[0]], {
+  call job_start(['bash', s:bridge, 'send', s:agent, s:pending[0]], {
         \ 'out_io': 'null', 'err_cb': {ch, msg -> add(s:err, msg)},
         \ 'exit_cb': function('s:Sent')})
 endfunction
 
-" A blocked Claude (permission prompt open) is retried every 3s for 5 minutes
+" Exit codes are bridge.sh's: 3 = Claude waits on a prompt in its pane,
+" 4 = Claude still starting. Both are retried every 3s for 5 minutes.
 function! s:Sent(job, status) abort
   if a:status == 0
     call remove(s:pending, 0)
@@ -592,21 +542,17 @@ function! s:Sent(job, status) abort
     return
   endif
   let s:awaiting = 0
-  let l:code = ''
-  try
-    let l:code = json_decode(join(s:err, ''))['error']['code']
-  catch
-  endtry
-  if l:code ==# 'agent_blocked' && s:retries < 100
+  if (a:status == 3 || a:status == 4) && s:retries < 100
     let s:retries += 1
     if s:retries == 1
-      call s:Notice('Claude is waiting on a prompt in its pane; will resend', 5000, 'fail')
+      call s:Notice(a:status == 3 ? 'Claude is waiting on a prompt in its pane; will resend'
+            \ : 'Claude is still starting; will resend', 5000, 'fail')
     endif
     call timer_start(3000, {-> s:Flush()})
     return
   endif
   let s:pending = []
-  call s:Notice('✗ Not sent: ' . (l:code !=# '' ? l:code : join(s:err, ' ')[:60]), 8000, 'fail')
+  call s:Notice('✗ Not sent: ' . join(s:err, ' ')[:60], 8000, 'fail')
 endfunction
 
 " Silent autosave keeps the file in sync without notifying Claude
@@ -736,7 +682,7 @@ nnoremap <silent> <C-p> :call <SID>TogglePreview()<CR>
 augroup collab
   autocmd!
   autocmd BufRead,BufNewFile * call <SID>Setup()
-  autocmd VimEnter * call <SID>SendLogo() | call <SID>MascotLoad() | call <SID>EvConnect()
+  autocmd VimEnter * call <SID>SendLogo() | call <SID>MascotLoad() | call <SID>Watch()
   autocmd TextChanged,InsertLeave,CursorHoldI,FocusLost * call <SID>AutoSave()
   autocmd BufWritePost * call <SID>OnWrite()
   autocmd FileChangedShellPost * echohl WarningMsg | echo 'Reloaded: Claude edited the draft (u undoes it)' | echohl None

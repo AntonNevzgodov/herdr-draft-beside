@@ -48,7 +48,7 @@ fi
 
 pane=$(jq -r '.result.pane.pane_id' <<<"$split_json")
 herdr pane rename "$pane" "$label" >/dev/null
-herdr pane run "$pane" "COLLAB_AGENT_PANE=$(printf '%q' "$HERDR_PANE_ID") vim -Nu $(printf '%q' "$root/vim/collab.vim") $(printf '%q' "$file")" >/dev/null
+herdr pane run "$pane" "DRAFT_AGENT_PANE=$(printf '%q' "$HERDR_PANE_ID") vim -Nu $(printf '%q' "$root/vim/collab.vim") $(printf '%q' "$file")" >/dev/null
 
 for _ in $(seq 1 20); do
   if herdr pane process-info --pane "$pane" | jq -e '.result.process_info.foreground_processes[]? | select(.name == "vim")' >/dev/null; then

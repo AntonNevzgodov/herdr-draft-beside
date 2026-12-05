@@ -1,0 +1,76 @@
+# Editor protocol
+
+What an editor needs to do to be the user's side of a draft. `skills/draft-beside/vim/collab.vim` is the reference client; another editor can replace it by doing the same things. The editor never talks to herdr or Claude directly: it starts processes and reads files.
+
+## Start-up
+
+`scripts/open-draft.sh` opens the editor in a herdr pane beside Claude with:
+
+- the draft file as its argument: `<dir>/<name>.md`, where `<name>` starts with the destination (`slack`, `linear`, `linear-doc`, `email`), for example `slack #general (release notes).md`
+- `DRAFT_AGENT_PANE`: Claude's herdr pane ID
+
+All paths below are relative to the skill folder (`skills/draft-beside/`) unless they name the draft's directory.
+
+## The draft file
+
+The file on disk is the only shared state. Claude edits it with its own file tools at any time.
+
+- **Reload** Claude's changes within about 300 ms, keeping the cursor and scroll, and make each reload one undo step.
+- **Autosave** the user's changes silently (on leaving insert mode, after typing pauses, on focus loss). Autosaves send nothing.
+- **Explicit save** (`:w` or the editor's save key) sends a `saved` message.
+
+## Messages to Claude
+
+Send each with `scripts/bridge.sh send "$DRAFT_AGENT_PANE" "<message>"`. Claude receives it as an ordinary prompt, so the shape must match exactly:
+
+| Trigger | Message |
+|---|---|
+| Explicit save | `[draft] saved "<name>"` |
+| Selection + ask key | `[draft] ask "<name>" lines A-B («<quote>»): <request>` |
+| Ask key, no selection | `[draft] note "<name>": <request>` |
+
+- `<name>` is the file name without `.md`.
+- `<quote>` is the selected lines, each trimmed and joined with ` ⏎ `, cut to 160 characters with a trailing `…`. Claude finds the passage by the quote, since line numbers can shift.
+- Autosave before sending an ask or note, so Claude reads what the user sees.
+
+`bridge.sh send` exit codes:
+
+| Code | Meaning | Editor does |
+|---|---|---|
+| 0 | Sent | Start following Claude (below) |
+| 3 | Claude waits on a prompt in its pane | Retry every 3 s, up to 5 min; tell the user once |
+| 4 | Claude is still starting | Same as 3 |
+| 5 | No agent in that pane | Show the error |
+| 1 | Other error | Show the error (stderr has `<code>: <message>`) |
+
+Send one message at a time; queue the rest.
+
+## Claude's status
+
+Run `scripts/bridge.sh watch "$DRAFT_AGENT_PANE"` for the editor's lifetime and restart it if it exits. It prints one status per line: the current one at once, then one per change. Statuses: `idle`, `working`, `blocked`, `done`, `unknown`.
+
+Show a working box only for this draft's own requests:
+
+1. When a message goes out, start following Claude and note the time.
+2. `working` or `blocked` while following: Claude has picked the request up.
+3. Any other status after that: the request is finished; stop following.
+4. If Claude never picks it up and stays idle for 10 s, stop following. While Claude is busy with something else, keep waiting.
+
+While following and the status is `working`, show `✻ Working… (12s)`, counting from when the message went out.
+
+## Replies
+
+Claude answers each `[draft]` message in one to three lines, written to `.<name>.reply` next to the draft. When that file's modification time changes, show its non-empty lines (up to 12) for about 12 s, and close the working box. A key shows the last reply again. A plugin hook makes sure Claude writes this file for every `[draft]` message.
+
+## Preview (Markdown destinations)
+
+For `linear` and `linear-doc` drafts, a key toggles a rendered preview:
+
+- on: `scripts/preview.sh on <draft> "$DRAFT_AGENT_PANE" "$HERDR_PANE_ID"`
+- off: `scripts/preview.sh off <draft>`
+
+While `.<name>.preview` exists next to the draft, the preview is on and Claude's pane is hidden in a side tab. If the status is `blocked` then, tell the user that Claude needs approval and how to show its pane.
+
+## `//` notes
+
+Lines starting with `//` are notes to Claude. The editor only highlights them; Claude reads and removes them on the next `saved` message.
