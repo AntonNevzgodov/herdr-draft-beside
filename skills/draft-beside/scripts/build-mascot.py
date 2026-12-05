@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Build the mascot frames the editor shows beside the Claude box title.
 
-Sources in assets/mascot/src/: idle.png, working.gif, done.gif, fail.png (any of them may be
-a still or an animated GIF). All frames of a source are cropped to the one box
+Sources in ~/.local/share/draft-beside/mascot/src/ (under $XDG_DATA_HOME when
+set): idle.png, working.gif, done.gif, fail.png (any of them may be a still or
+an animated GIF). All frames of a source are cropped to the one box
 that holds the content of every frame (so animations don't jiggle), then padded
 to the slot's shape, centred, so the mascot fills the slot without cropping.
 Near-body shades are snapped to one orange, and every frame is scaled here to
 the slot's exact pixel size, so the terminal shows them 1:1 and all mascots get
 the same colour regardless of their source resolution.
-Writes assets/mascot/frames/*.png and assets/mascot/frames.json:
+Writes frames/*.png and frames.json next to src/:
 {"<state>": {"frames": ["frames/<state>-00.png", ...], "delays": [ms, ...]}}
 
 Run after replacing a source: python3 scripts/build-mascot.py
@@ -18,7 +19,7 @@ import json
 import os
 import subprocess
 
-HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "mascot"))
+HERE = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "draft-beside", "mascot")
 STATES = ["idle", "working", "done", "fail"]
 # Slot is COLS x 1 cells; 16x31 px is the measured cell size in Ghostty here
 COLS = 3

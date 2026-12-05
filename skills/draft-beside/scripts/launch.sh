@@ -8,6 +8,9 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# The extras live outside the skill, so plugin updates keep them (the editor
+# and the fetch scripts use the same folder)
+data="${XDG_DATA_HOME:-$HOME/.local/share}/draft-beside"
 file="${DRAFT_FILE:?DRAFT_FILE is not set}"
 agent="${DRAFT_AGENT_PANE:-}"
 
@@ -57,7 +60,7 @@ load_destination() {
   IFS=$'\t' read -r label color icon id < <(jq -r --arg d "${name%% *}" \
     '.[$d] // empty | [.label, .color, .icon, .image_id] | @tsv' "$root/assets/destinations.json" 2>/dev/null)
   label="${label:-DRAFT}" color="${color:-#b0b4bc}"
-  png="$root/assets/logos/overrides/${icon:-none}"
+  png="$data/icons/${icon:-none}"
   [[ -f "$png" ]] || png="$root/assets/logos/${icon:-none}"
 }
 
@@ -348,8 +351,7 @@ setup_key() {
 }
 
 # ── extras: a checklist of the optional extras not set up yet ─────────────
-# Offered once per install: the marker sits next to the extras themselves,
-# so an install without them asks again. Enter asks Claude for the ticked
+# Offered once: a marker in the data folder remembers it. Enter asks Claude for the ticked
 # ones and the editor starts once they're there; Esc goes on without them.
 EXTRA_LABELS=(
   "mascot:Claude's mascot on its box"
@@ -362,8 +364,8 @@ extras=() ticked=() current=0
 # need macOS (fetch-icons.sh converts them with sips).
 extras_missing() {
   missing=""
-  [[ -f "$root/assets/mascot/frames.json" ]] || missing+=" mascot"
-  if command -v sips >/dev/null && ! compgen -G "$root/assets/logos/overrides/*.png" >/dev/null; then
+  [[ -f "$data/mascot/frames.json" ]] || missing+=" mascot"
+  if command -v sips >/dev/null && ! compgen -G "$data/icons/*.png" >/dev/null; then
     missing+=" icons"
   fi
   command -v glow >/dev/null || missing+=" glow"
@@ -437,11 +439,11 @@ extras_leave() {
 }
 
 offer_extras() {
-  local marker="$root/assets/.extras-offered" item
+  local marker="$data/extras-offered" item
   [[ -n "$agent" && ! -e "$marker" ]] || return 0
   extras_missing
   [[ -n "$missing" ]] || return 0
-  touch "$marker" 2>/dev/null
+  mkdir -p "$data" && touch "$marker" 2>/dev/null
   for item in $missing; do
     extras+=("$item") ticked+=(1)
   done

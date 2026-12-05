@@ -88,13 +88,24 @@ Once after that, the pane offers the optional extras that aren't set up yet, as 
 
 ## Icons
 
-The header shows a small icon for the draft's destination: generic ones drawn for this repo (`skills/draft-beside/assets/logos`: `slack.png`, `linear.png`, `gmail.png`, `github.png`, `commit.png`, `prompt.png`, `notion.png`, `text.png`). To use other images, put a PNG with the same name in `skills/draft-beside/assets/logos/overrides/`; that folder isn't part of the repo.
+The header shows a small icon for the draft's destination: generic ones drawn for this repo (`skills/draft-beside/assets/logos`: `slack.png`, `linear.png`, `gmail.png`, `github.png`, `commit.png`, `prompt.png`, `notion.png`, `text.png`). To use other images, put a PNG with the same name in `~/.local/share/draft-beside/icons/` (under `$XDG_DATA_HOME` when it's set). Being outside the plugin, it survives updates.
 
-For the services' own icons, run `skills/draft-beside/scripts/fetch-icons.sh`: it downloads Slack's, Linear's, Gmail's, GitHub's and Notion's site icons into that folder on your machine (`--force` refetches, `--remove` goes back to the generic icons). Or ask Claude to "use the real logos".
+For the services' own icons, run `skills/draft-beside/scripts/fetch-icons.sh`: it downloads Slack's, Linear's, Gmail's, GitHub's and Notion's site icons into that folder (`--force` refetches, `--remove` goes back to the generic icons). Or ask Claude to "use the real logos".
 
 ## Mascot
 
-The editor can show a small animated mascot on Claude's box. No images ship with this repo. To use Claude's mascot, run `skills/draft-beside/scripts/fetch-mascot.sh`: it downloads the Claude emoji from [slackmojis.com](https://slackmojis.com) into `skills/draft-beside/assets/mascot/src/` on your machine and builds the frames the editor shows (`--force` refetches, `--remove` deletes the mascot). Or ask Claude to "set up the mascot". To use your own images instead, see [skills/draft-beside/assets/mascot/README.md](skills/draft-beside/assets/mascot/README.md).
+The editor can show a small animated mascot on Claude's box. No images ship with this repo; they live in `~/.local/share/draft-beside/mascot/` (under `$XDG_DATA_HOME` when it's set), outside the plugin, so they survive updates.
+
+To use Claude's mascot, run `skills/draft-beside/scripts/fetch-mascot.sh`: it downloads the Claude emoji from [slackmojis.com](https://slackmojis.com) into that folder and builds the frames the editor shows (`--force` refetches, `--remove` deletes the mascot). Or ask Claude to "set up the mascot".
+
+To use your own images instead, put one per state in `mascot/src/` there, each a still PNG or an animated GIF:
+
+- `idle`: the request input box
+- `working`: while Claude works on a request
+- `done`: a reply from Claude
+- `fail`: a send error or a pending approval
+
+Then run `python3 skills/draft-beside/scripts/build-mascot.py` (needs ImageMagick). It writes `frames/` and `frames.json` next to `src/`, which the editor loads on start.
 
 ## Tests
 

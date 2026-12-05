@@ -64,9 +64,8 @@ local function cterm_to_gui()
 end
 
 -- ── destination logo in the header ─────────────────────────────────────────
--- assets/logos holds generic icons; a file with the same name in
--- assets/logos/overrides (not part of the repo) takes its place, e.g. to use
--- a service's own logo
+-- assets/logos holds generic icons; a file with the same name in the data
+-- folder's icons/ takes its place, e.g. a service's own icon
 local logo_sent = false
 
 function M.send_logo()
@@ -74,10 +73,9 @@ function M.send_logo()
   if not icon then
     return
   end
-  local dir = d.root .. '/assets/logos/'
-  local file = dir .. 'overrides/' .. icon
+  local file = d.data .. '/icons/' .. icon
   if vim.fn.filereadable(file) == 0 then
-    file = dir .. icon
+    file = d.root .. '/assets/logos/' .. icon
   end
   if vim.fn.filereadable(file) == 0 then
     return

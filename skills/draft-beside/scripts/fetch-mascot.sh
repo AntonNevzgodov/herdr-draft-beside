@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Downloads the mascot (Claude emoji from slackmojis.com) into
-# assets/mascot/src/ and builds the frames the editor shows from them. The
-# repo ships no mascot art; this fetches it onto your machine only.
+# ~/.local/share/draft-beside/mascot/src/ (under $XDG_DATA_HOME when set) and
+# builds the frames the editor shows from them. The repo ships no mascot art;
+# this fetches it onto your machine only.
 #
 # Usage: fetch-mascot.sh            fetch the images that aren't there yet, then build
 #        fetch-mascot.sh --force    fetch all of them again, then build
@@ -12,7 +13,7 @@
 set -euo pipefail
 
 skill="$(cd "$(dirname "$0")/.." && pwd)"
-dir="$skill/assets/mascot"
+dir="${XDG_DATA_HOME:-$HOME/.local/share}/draft-beside/mascot"
 
 # state : slackmojis emoji, downloaded from slackmojis.com/emojis/<emoji>/download
 MASCOT=(
@@ -36,7 +37,7 @@ case "${1:-}" in
     exit 0
     ;;
   *)
-    sed -n '6,8s/^# //p' "$0" >&2
+    sed -n '7,9s/^# //p' "$0" >&2
     exit 2
     ;;
 esac

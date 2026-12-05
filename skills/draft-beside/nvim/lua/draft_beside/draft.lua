@@ -4,6 +4,11 @@ local M = {}
 -- Skill root (set by init.lua) and Claude's pane, set by open-draft.sh
 M.root = ''
 M.agent = vim.env.DRAFT_AGENT_PANE or ''
+-- The extras live outside the skill, so plugin updates keep them: the
+-- mascot (mascot/) and the services' own icons (icons/). The scripts use the
+-- same folder.
+local xdg_data = vim.env.XDG_DATA_HOME
+M.data = ((xdg_data and xdg_data ~= '') and xdg_data or (vim.env.HOME .. '/.local/share')) .. '/draft-beside'
 -- The draft's buffer; floats have their own scratch buffers, so everything
 -- that reads or writes the draft goes through this one
 M.buf = nil

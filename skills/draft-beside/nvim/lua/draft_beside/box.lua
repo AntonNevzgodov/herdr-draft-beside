@@ -10,13 +10,15 @@ local ns = vim.api.nvim_create_namespace('draft_beside_box')
 local BORDER = { '╭', '─', '╮', '│', '╯', '─', '╰', '│' }
 
 -- ── mascot frames ──────────────────────────────────────────────────────────
--- assets/mascot/frames.json lists each state's frames and delays (ms). Every
+-- mascot/frames.json in the data folder lists each state's frames and delays
+-- (ms), built by scripts/build-mascot.py. Every
 -- frame is sent once as its own image with its own id and highlight group.
 local mascot = {}
 local mascot_cols = 0
 
 function M.mascot_load()
-  local f = d.root .. '/assets/mascot/frames.json'
+  local dir = d.data .. '/mascot/'
+  local f = dir .. 'frames.json'
   if vim.fn.filereadable(f) == 0 then
     return
   end
@@ -29,7 +31,7 @@ function M.mascot_load()
     local cols = m.cols or 2
     local ids = {}
     for _, png in ipairs(m.frames or {}) do
-      kitty.send_image(d.root .. '/assets/mascot/' .. png, id, cols)
+      kitty.send_image(dir .. png, id, cols)
       vim.api.nvim_set_hl(0, ('DraftBesideMascot%x'):format(id), { fg = ('#%06x'):format(id) })
       ids[#ids + 1] = id
       id = id + 1

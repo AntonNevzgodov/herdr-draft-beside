@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Downloads the services' own icons (their sites' favicons) into
-# assets/logos/overrides/, which the editor prefers over the generic icons.
+# ~/.local/share/draft-beside/icons/ (under $XDG_DATA_HOME when set), which
+# the editor prefers over the generic icons.
 # The repo ships no brand artwork; this fetches it onto your machine only.
 #
 # Usage: fetch-icons.sh            fetch the icons that aren't there yet
@@ -11,7 +12,7 @@
 # icon. Open drafts pick up new icons when they're reopened.
 set -euo pipefail
 
-dir="$(cd "$(dirname "$0")/.." && pwd)/assets/logos/overrides"
+dir="${XDG_DATA_HOME:-$HOME/.local/share}/draft-beside/icons"
 
 # icon file : site whose favicon it gets, or the image's own URL. Direct
 # URLs where the site's favicon is the wrong one: mail.google.com gives
@@ -37,7 +38,7 @@ case "${1:-}" in
     exit 0
     ;;
   *)
-    sed -n '6,8s/^# //p' "$0" >&2
+    sed -n '7,9s/^# //p' "$0" >&2
     exit 2
     ;;
 esac
