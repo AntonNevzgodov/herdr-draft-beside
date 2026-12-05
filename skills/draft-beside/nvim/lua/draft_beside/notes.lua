@@ -4,7 +4,9 @@
 -- ⟦, both brackets show in the Claude box's border colour and the text in its
 -- text colour; a bracket without its partner shows in red. The brackets stay
 -- ordinary text, so the cursor moves over them like over any character.
--- Claude reads and removes the notes on a save.
+-- Whatever edit deletes one bracket of a note also deletes the other, so a
+-- note never loses half its brackets. Claude reads and removes the notes on a
+-- save.
 --
 -- Positions are modeless/edit.lua's: { row (1-based), byte col (0-based) }.
 local d = require('draft_beside.draft')
@@ -57,21 +59,13 @@ end
 
 local cache = {}
 
-local function key(pos)
-  return pos[1] .. ':' .. pos[2]
-end
-
 -- The parsed notes of a buffer, kept until its next change
 function M.get(buf)
   local tick = api.nvim_buf_get_changedtick(buf)
   local c = cache[buf]
   if not c or c.tick ~= tick then
     local notes, broken = parse(buf)
-    c = { tick = tick, notes = notes, broken = broken, opens = {}, closes = {} }
-    for _, n in ipairs(notes) do
-      c.opens[key(n.open)] = n
-      c.closes[key(n.close)] = n
-    end
+    c = { tick = tick, notes = notes, broken = broken }
     cache[buf] = c
   end
   return c
@@ -89,16 +83,6 @@ end
 
 local function before(a, b)
   return a[1] < b[1] or (a[1] == b[1] and a[2] < b[2])
-end
-
-local function same(a, b)
-  return a[1] == b[1] and a[2] == b[2]
-end
-
--- The note whose ⟦ starts at pos
-function M.open_at(pos)
-  local c = here()
-  return c and c.opens[key(pos)]
 end
 
 local function empty(n)
@@ -129,20 +113,98 @@ local function marker()
   return { { kitty.cells(m.cols), group }, { ' ', 'DraftBesideNote' } }
 end
 
+-- ── keeping notes whole ────────────────────────────────────────────────────
+-- Each note's brackets carry an extmark that Neovim invalidates when the
+-- bracket's text is deleted. After an edit, a note that lost exactly one
+-- bracket loses the other one too, as part of the same undo step. Undo, redo
+-- and Claude's reloads are left as they are: their result is the state they
+-- restore or Claude wrote.
+local track_ns = api.nvim_create_namespace('draft_beside_notes_track')
+local tracked = {} -- buffer -> { { open mark id, close mark id, open pos, close pos } }
+local undo_state = {} -- buffer -> undotree seq_cur, seq_last at the last render
+local holding = false
+
+local function undo_seqs(buf)
+  local u = api.nvim_buf_call(buf, vim.fn.undotree)
+  return { u.seq_cur, u.seq_last }
+end
+
+-- An undo or redo moves seq_cur without adding a step
+local function undone(buf)
+  local last, now = undo_state[buf], undo_seqs(buf)
+  return last ~= nil and now[2] == last[2] and now[1] ~= last[1]
+end
+
+local function repair(buf)
+  local cuts = {}
+  for _, t in ipairs(tracked[buf] or {}) do
+    local o = api.nvim_buf_get_extmark_by_id(buf, track_ns, t[1], { details = true })
+    local c = api.nvim_buf_get_extmark_by_id(buf, track_ns, t[2], { details = true })
+    local o_gone, c_gone = o[3] == nil or o[3].invalid, c[3] == nil or c[3].invalid
+    if o_gone ~= c_gone then
+      local mark, char = o_gone and c or o, o_gone and M.CLOSE or M.OPEN
+      local row, col = mark[1], mark[2]
+      local ok, text = pcall(api.nvim_buf_get_text, buf, row, col, row, col + W, {})
+      if ok and text[1] == char then
+        cuts[#cuts + 1] = { row, col }
+      end
+    end
+  end
+  table.sort(cuts, function(a, b)
+    return a[1] > b[1] or (a[1] == b[1] and a[2] > b[2])
+  end)
+  for _, cut in ipairs(cuts) do
+    api.nvim_buf_call(buf, function()
+      pcall(vim.cmd.undojoin)
+    end)
+    api.nvim_buf_set_text(buf, cut[1], cut[2], cut[1], cut[2] + W, {})
+  end
+end
+
+local function track(buf, notes)
+  api.nvim_buf_clear_namespace(buf, track_ns, 0, -1)
+  local t = {}
+  for _, n in ipairs(notes) do
+    local function mark(pos)
+      return api.nvim_buf_set_extmark(buf, track_ns, pos[1] - 1, pos[2], { end_col = pos[2] + W, invalidate = true })
+    end
+    t[#t + 1] = { mark(n.open), mark(n.close) }
+  end
+  tracked[buf] = t
+  undo_state[buf] = undo_seqs(buf)
+end
+
+-- Runs fn (Claude's reload) without keeping notes whole, then takes the
+-- buffer's notes as they are
+function M.hold(buf, fn)
+  holding = true
+  local ok, err = pcall(fn)
+  holding = false
+  M.render(buf, true)
+  if not ok then
+    error(err, 0)
+  end
+end
+
 local rendered = {}
 
--- Redraws the notes' extmarks; skipped while the buffer is unchanged since
--- the last render unless forced
+-- Keeps the notes whole after an edit and redraws their extmarks; skipped
+-- while the buffer is unchanged since the last render unless forced
 function M.render(buf, force)
   buf = buf or d.buf
   if not buf or not api.nvim_buf_is_valid(buf) then
     return
   end
-  local c = M.get(buf)
-  if not force and rendered[buf] == c.tick then
+  local tick = api.nvim_buf_get_changedtick(buf)
+  if not force and rendered[buf] == tick then
     return
   end
+  if rendered[buf] ~= tick and not holding and buf == d.buf and not undone(buf) then
+    repair(buf)
+  end
+  local c = M.get(buf)
   rendered[buf] = c.tick
+  track(buf, c.notes)
   api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   local function mark(pos, opts)
     api.nvim_buf_set_extmark(buf, ns, pos[1] - 1, pos[2], opts)
@@ -182,55 +244,6 @@ function M.attach(buf)
     })
   end
   M.render(buf, true)
-end
-
--- ── deleting ───────────────────────────────────────────────────────────────
--- Backspace / Delete on a bracket of a note removes both of its brackets and
--- keeps the text: the note turns back into plain text (an empty note simply
--- goes). A bracket without a partner, and everything else, is deleted as usual.
-local pending
-
--- The note one of whose brackets starts at pos, and which bracket it is
-local function bracket_at(pos)
-  local c = here()
-  if not c or pos[2] < 0 then
-    return nil
-  end
-  local n = c.opens[key(pos)]
-  if n then
-    return n, 'open'
-  end
-  n = c.closes[key(pos)]
-  return n, n and 'close'
-end
-
-function M.delete_keys(forward, remove)
-  local pos = edit.cursor()
-  local n, which = bracket_at(forward and pos or { pos[1], pos[2] - W })
-  if n then
-    pending = { note = n, which = which }
-    return remove
-  end
-  return forward and '<Del>' or '<BS>'
-end
-
--- One text replacement, so a single undo step brings the note back. The
--- cursor stays where that bracket was: before the text for ⟦, after it for ⟧.
-function M.remove_pair()
-  local p = pending
-  pending = nil
-  if not p then
-    return
-  end
-  local n = p.note
-  local inner = api.nvim_buf_get_text(0, n.open[1] - 1, n.open[2] + W, n.close[1] - 1, n.close[2], {})
-  api.nvim_buf_set_text(0, n.open[1] - 1, n.open[2], n.close[1] - 1, n.close[2] + W, inner)
-  if p.which == 'open' then
-    api.nvim_win_set_cursor(0, n.open)
-  else
-    local col = n.close[1] == n.open[1] and n.close[2] - W or n.close[2]
-    api.nvim_win_set_cursor(0, { n.close[1], col })
-  end
 end
 
 -- Word motions: a bracket separates words, so a note never joins the word

@@ -335,7 +335,10 @@ local function check_reload()
     views[win] = vim.api.nvim_win_call(win, vim.fn.winsaveview)
   end
   M.reloaded = false
-  vim.cmd('silent! checktime')
+  -- A reload is Claude's text as written, half notes included
+  require('draft_beside.notes').hold(d.buf, function()
+    vim.cmd('silent! checktime')
+  end)
   if not M.reloaded then
     return
   end

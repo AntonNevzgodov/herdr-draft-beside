@@ -71,7 +71,7 @@ if ((!zsh)); then
 fi
 
 # Without a fresh enough Neovim the pane asks the user first; don't wait for it
-version="$(nvim --version 2>/dev/null | head -1 | sed -n 's/^NVIM v\([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
+version="$(NVIM_LOG_FILE=/dev/null nvim --version 2>/dev/null | head -1 | sed -n 's/^NVIM v\([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
 if [[ -z "$version" ]] || { read -r major minor <<<"$version"; ((major == 0 && minor < 12)); }; then
   echo "$pane"
   echo "Neovim 0.12 or newer is missing: the pane offers to ask Claude to install it" >&2

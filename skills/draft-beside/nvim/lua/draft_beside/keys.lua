@@ -1,7 +1,7 @@
 -- The draft's own keys, added to modeless editing's key table: Claude
 -- (Option+Enter asks or notes, Option+R shows the last reply again,
--- Shift+Option+Enter inserts a ⟦note⟧ to Claude, Backspace/Delete on one of
--- its brackets unwrap it) and the Markdown preview; and the keys of the ask box.
+-- Shift+Option+Enter inserts a ⟦note⟧ to Claude) and the Markdown preview;
+-- and the keys of the ask box.
 local modeless = require('modeless')
 local edit = require('modeless.edit')
 
@@ -41,32 +41,12 @@ function M.setup()
   })
 
   -- Notes. Outside the draft (the ask box) these keys keep their plain behaviour.
-  local remove, wrap = cmd(notes.remove_pair), cmd(notes.wrap)
-  local word_back = cmd(function()
-    edit.delete_back('word')
-  end)
-  local DELETE = '"_c'
+  local wrap = cmd(notes.wrap)
   modeless.map({
     { desc = 'Shift+Option+Enter: note to Claude', lhs = '<M-S-CR>', typing = notes.insert_keys,
       selecting = function()
         return notes.wrap_keys(wrap)
       end },
-    { desc = 'Backspace (a note bracket unwraps the note)', lhs = '<BS>',
-      typing = function()
-        return notes.delete_keys(false, remove)
-      end,
-      selecting = DELETE },
-    { desc = 'Delete (a note bracket unwraps the note)', lhs = '<Del>',
-      typing = function()
-        return notes.delete_keys(true, remove)
-      end,
-      selecting = DELETE },
-    { desc = 'Option+Backspace (a note bracket unwraps the note)', lhs = '<M-BS>',
-      typing = function()
-        local keys = notes.delete_keys(false, remove)
-        return keys == '<BS>' and word_back or keys
-      end,
-      selecting = DELETE },
   })
 
   -- The draft's keys mean nothing in the editor's find box

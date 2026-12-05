@@ -174,7 +174,7 @@ render() {
 # The installed Neovim's version ("0.12.7"), empty without one
 nvim_version() {
   command -v nvim >/dev/null || return 0
-  nvim --version 2>/dev/null | head -1 | sed -n 's/^NVIM v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p'
+  NVIM_LOG_FILE=/dev/null nvim --version 2>/dev/null | head -1 | sed -n 's/^NVIM v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p'
 }
 
 # The editor needs Neovim 0.12 or newer
