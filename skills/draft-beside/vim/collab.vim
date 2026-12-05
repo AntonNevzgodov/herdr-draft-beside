@@ -276,9 +276,13 @@ function! CollabHeader() abort
 endfunction
 set tabline=%!CollabHeader()
 
-" ── Claude's live state, polled from herdr, feeds the working box ──────────
+" ── Claude's live state, pushed by herdr, feeds the working box ────────────
+" herdr pushes the Claude pane's status changes over its socket; one
+" `agent get` on connect fills in the status before the first change.
 let s:agent_state = ''
-let s:polling = 0
+let s:ev_ch = 0
+let s:ev_open = 0
+let s:ev_retry = 0
 " This draft follows Claude only between its own request and Claude finishing,
 " so requests from the Claude pane or other drafts don't show up here.
 " s:seen_busy guards the moment before Claude picks the request up.
@@ -286,46 +290,121 @@ let s:awaiting = 0
 let s:seen_busy = 0
 let s:awaiting_since = 0
 
-function! s:AgentPoll(t) abort
-  if s:agent ==# '' || s:polling || !(s:awaiting || s:preview_on)
+" ch_open rejects 'waittime' for unix sockets
+function! s:EvConnect(...) abort
+  let s:ev_retry = 0
+  if s:ev_open || s:agent ==# '' || $HERDR_SOCKET_PATH ==# ''
     return
   endif
-  let s:polling = 1
-  let s:poll_out = []
+  let s:ev_ch = ch_open('unix:' . $HERDR_SOCKET_PATH, {'mode': 'nl',
+        \ 'callback': function('s:EvMsg'), 'close_cb': function('s:EvClosed')})
+  if ch_status(s:ev_ch) !=# 'open'
+    call s:EvRetry()
+    return
+  endif
+  let s:ev_open = 1
+  call ch_sendraw(s:ev_ch, json_encode({'id': 'collab', 'method': 'events.subscribe',
+        \ 'params': {'subscriptions': [{'type': 'pane.agent_status_changed', 'pane_id': s:agent}]}}) . "\n")
+  let s:get_out = []
   call job_start([s:herdr, 'agent', 'get', s:agent], {
-        \ 'out_cb': {ch, msg -> add(s:poll_out, msg)}, 'err_io': 'null',
+        \ 'out_cb': {ch, msg -> add(s:get_out, msg)}, 'err_io': 'null',
         \ 'exit_cb': function('s:AgentGot')})
 endfunction
 
-function! s:AgentGot(job, status) abort
-  let l:state = ''
+function! s:EvRetry() abort
+  if !s:ev_retry
+    let s:ev_retry = timer_start(2000, function('s:EvConnect'))
+  endif
+endfunction
+
+" herdr closes a subscription that falls behind; reconnecting resyncs it
+function! s:EvClosed(ch) abort
+  let s:ev_open = 0
+  call s:EvRetry()
+endfunction
+
+function! s:EvMsg(ch, msg) abort
   try
-    let l:state = json_decode(join(s:poll_out, ''))['result']['agent']['agent_status']
+    let l:m = json_decode(a:msg)
+  catch
+    return
+  endtry
+  if type(l:m) != v:t_dict
+    return
+  elseif get(l:m, 'event', '') ==# 'pane.agent_status_changed'
+    call s:SetState(get(l:m.data, 'agent_status', ''))
+  elseif has_key(l:m, 'error')
+    call ch_close(a:ch)
+    call s:EvClosed(a:ch)
+  endif
+endfunction
+
+function! s:AgentGot(job, status) abort
+  try
+    call s:SetState(json_decode(join(s:get_out, ''))['result']['agent']['agent_status'])
   catch
   endtry
-  let l:busy = index(['working', 'blocked'], l:state) >= 0
-  if s:awaiting && l:busy
+endfunction
+
+function! s:SetState(state) abort
+  if a:state ==# ''
+    return
+  endif
+  if s:awaiting && index(['working', 'blocked'], a:state) >= 0
     let s:seen_busy = 1
-  elseif s:awaiting && l:state !=# '' && (s:seen_busy || localtime() - s:awaiting_since > 10)
+  elseif s:awaiting && s:seen_busy
     let s:awaiting = 0
   endif
-  let s:agent_state = l:state
-  if l:state ==# 'working'
-    let s:read_out = []
-    call job_start([s:herdr, 'pane', 'read', s:agent, '--source', 'visible', '--format', 'ansi'], {
-          \ 'out_cb': {ch, msg -> add(s:read_out, msg)}, 'err_io': 'null',
-          \ 'exit_cb': function('s:ScreenGot')})
+  let s:agent_state = a:state
+  if a:state !=# 'working'
+    let [s:spinner, s:spinner_missing] = ['', 0]
+  elseif !s:read_timer
+    call s:ScreenTick(0)
+  endif
+  call s:SpinPopup()
+  redrawtabline
+endfunction
+
+" A request that Claude never picks up stops being followed after 10s idle.
+" While Claude is still busy with something else the request waits its turn.
+function! s:AwaitTimeout(since) abort
+  if !s:awaiting || s:seen_busy || s:awaiting_since != a:since
+    return
+  elseif index(['working', 'blocked'], s:agent_state) >= 0
+    let l:since = a:since
+    call timer_start(10000, {-> s:AwaitTimeout(l:since)})
   else
-    let s:spinner = ''
-    let s:polling = 0
+    let s:awaiting = 0
     call s:SpinPopup()
   endif
-  redrawtabline
+endfunction
+
+" ── spinner text, read from Claude's screen while it works on this draft ───
+" herdr reports a screen match only once, so the changing spinner line is
+" read every 300ms. Status never depends on this read.
+let s:reading = 0
+let s:read_timer = 0
+let s:spinner_missing = 0
+
+function! s:ScreenTick(t) abort
+  let s:read_timer = 0
+  if s:reading || !s:awaiting || s:agent_state !=# 'working'
+    return
+  endif
+  let s:reading = 1
+  let s:read_out = []
+  call job_start([s:herdr, 'pane', 'read', s:agent, '--source', 'visible', '--format', 'ansi'], {
+        \ 'out_cb': {ch, msg -> add(s:read_out, msg)}, 'err_io': 'null',
+        \ 'exit_cb': function('s:ScreenGot')})
 endfunction
 
 " Claude Code's spinner line looks like "✻ Leavening… (19s · ↓ 1.5k tokens)".
 " The screen is read with colours so the box can repeat Claude Code's own.
 function! s:ScreenGot(job, status) abort
+  let s:reading = 0
+  if s:agent_state !=# 'working'
+    return
+  endif
   let s:spinner = ''
   let s:spinner_ansi = ''
   for l:raw in reverse(copy(s:read_out))
@@ -336,9 +415,12 @@ function! s:ScreenGot(job, status) abort
       break
     endif
   endfor
-  let s:polling = 0
+  let s:spinner_missing = s:spinner ==# ''
   call s:SpinPopup()
   redrawtabline
+  if !s:read_timer
+    let s:read_timer = timer_start(300, function('s:ScreenTick'))
+  endif
 endfunction
 
 " Hex colour for an xterm-256 index (16 base colours, 6x6x6 cube, grey ramp).
@@ -481,12 +563,14 @@ function! s:SpinPopup() abort
     let l:text = '⚠ Claude needs your approval · Ctrl-P to show it'
     let l:line = s:ColorLine("\e[38;2;235;159;127m" . l:text)
     let l:state = 'fail'
-  elseif s:spinner ==# '' || s:spin_hold || !s:awaiting || s:agent_state !=# 'working'
+  elseif (s:spinner ==# '' && !s:spinner_missing) || s:spin_hold || !s:awaiting || s:agent_state !=# 'working'
     call s:SpinClose()
     return
   else
-    let l:text = s:spinner
-    let l:line = s:ColorLine(s:spinner_ansi)
+    " No spinner line on Claude's screen: a plain one in the same colours
+    let l:ansi = s:spinner !=# '' ? s:spinner_ansi : "\e[38;2;215;119;87m✻ \e[38;2;235;159;127mWorking…"
+    let l:line = s:ColorLine(l:ansi)
+    let l:text = l:line[0].text
     let l:state = 'working'
   endif
   " Fixed width (fits "✻ Recombobulating… (1m 46s · ↓ 8.3k tokens)"), so the box
@@ -501,10 +585,6 @@ function! s:SpinPopup() abort
   endif
   call s:MascotShow(s:spin_popup, l:state)
 endfunction
-
-if !exists('g:collab_agent_timer')
-  let g:collab_agent_timer = timer_start(200, function('s:AgentPoll'), {'repeat': -1})
-endif
 
 function! CollabStatus() abort
   let l:chars = strchars(join(getline(1, '$'), "\n"))
@@ -586,6 +666,9 @@ function! s:Flush() abort
     return
   endif
   let s:err = []
+  " Follow Claude from before the prompt goes out: herdr can push "working"
+  " before this job's exit callback runs
+  let [s:awaiting, s:seen_busy, s:awaiting_since] = [1, 0, reltimefloat(reltime())]
   call job_start([s:herdr, 'agent', 'prompt', s:agent, s:pending[0]], {
         \ 'out_io': 'null', 'err_cb': {ch, msg -> add(s:err, msg)},
         \ 'exit_cb': function('s:Sent')})
@@ -595,10 +678,12 @@ endfunction
 function! s:Sent(job, status) abort
   if a:status == 0
     call remove(s:pending, 0)
-    let [s:awaiting, s:seen_busy, s:awaiting_since] = [1, 0, localtime()]
+    let l:since = s:awaiting_since
+    call timer_start(10000, {-> s:AwaitTimeout(l:since)})
     call s:Flush()
     return
   endif
+  let s:awaiting = 0
   let l:code = ''
   try
     let l:code = json_decode(join(s:err, ''))['error']['code']
@@ -743,7 +828,7 @@ nnoremap <silent> <C-p> :call <SID>TogglePreview()<CR>
 augroup collab
   autocmd!
   autocmd BufRead,BufNewFile * call <SID>Setup()
-  autocmd VimEnter * call <SID>SendLogo() | call <SID>MascotLoad()
+  autocmd VimEnter * call <SID>SendLogo() | call <SID>MascotLoad() | call <SID>EvConnect()
   autocmd TextChanged,InsertLeave,CursorHoldI,FocusLost * call <SID>AutoSave()
   autocmd BufWritePost * call <SID>OnWrite()
   autocmd FileChangedShellPost * echohl WarningMsg | echo 'Reloaded: Claude edited the draft (u undoes it)' | echohl None
