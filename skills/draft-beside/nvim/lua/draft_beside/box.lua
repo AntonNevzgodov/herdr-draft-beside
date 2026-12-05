@@ -41,6 +41,12 @@ function M.mascot_load()
   end
 end
 
+-- A state's first frame: its image id and width in cells, nil without images
+function M.mascot_still(state)
+  local m = mascot[state]
+  return m and { id = m.ids[1], cols = m.cols } or nil
+end
+
 -- " [mascot] Claude " plus an optional subtitle: " Claude · 3:5-12 "
 local function title(b)
   local m = mascot[b.state]

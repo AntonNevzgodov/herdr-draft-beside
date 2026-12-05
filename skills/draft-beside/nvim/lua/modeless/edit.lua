@@ -44,6 +44,12 @@ end
 -- ── motions: pure functions from a position to a position ─────────────────
 local motions = {}
 
+-- The line as word motions read it. A layer may replace it to blank out
+-- characters that separate words; the result must keep the byte length.
+function M.word_line(l)
+  return l
+end
+
 -- One character, crossing line ends like any text editor
 function motions.char(pos, forward)
   local row, col = pos[1], pos[2]
@@ -69,11 +75,11 @@ end
 -- selection or the line's end.
 function motions.word(pos, forward)
   local row, col = pos[1], pos[2]
-  local l = line(row)
+  local l = M.word_line(line(row))
   if forward then
     local i = col + 1
     if i > #l and row < vim.fn.line('$') then
-      row, l, i = row + 1, line(row + 1), 1
+      row, l, i = row + 1, M.word_line(line(row + 1)), 1
     end
     while i <= #l and l:sub(i, i):match('%s') do
       i = i + 1
@@ -86,7 +92,7 @@ function motions.word(pos, forward)
   local i = col
   if i < 1 and row > 1 then
     row = row - 1
-    l = line(row)
+    l = M.word_line(line(row))
     i = #l
   end
   while i >= 1 and l:sub(i, i):match('%s') do

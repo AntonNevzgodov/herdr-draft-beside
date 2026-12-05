@@ -4,7 +4,7 @@
 local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
 package.path = here .. '/?.lua;' .. package.path
 local T = require('harness')
-T.fake_clipboard()
+local clip = T.fake_clipboard()
 
 local api = vim.api
 local dir = vim.env.TEST_TMP .. '/drafts'
@@ -36,18 +36,36 @@ claude.poll()
 
 local draft_win = api.nvim_get_current_win()
 
--- The floating boxes on screen: title and text
+-- The floating boxes on screen: title and text. A box is a bordered float;
+-- the ask box's input is a borderless float inside it, and counts as that
+-- box (`win` is then the input window, `frame` the bordered one).
+local find = require('modeless.find')
+
+-- The Claude boxes on screen (not the editor's find box): title and text
 local function boxes()
-  local out = {}
+  local out, by_win = {}, {}
+  local function text(w)
+    return vim.trim(table.concat(api.nvim_buf_get_lines(api.nvim_win_get_buf(w), 0, -1, false), '\n'))
+  end
+  local inner = {}
   for _, w in ipairs(api.nvim_list_wins()) do
     local cfg = api.nvim_win_get_config(w)
-    if cfg.relative ~= '' then
+    if cfg.relative == 'win' then
+      inner[#inner + 1] = { win = w, parent = cfg.win }
+    elseif cfg.relative ~= '' and api.nvim_win_get_buf(w) ~= find.buf() then
       local title = ''
       for _, chunk in ipairs(cfg.title or {}) do
         title = title .. chunk[1]
       end
-      local lines = api.nvim_buf_get_lines(api.nvim_win_get_buf(w), 0, -1, false)
-      out[#out + 1] = { win = w, title = vim.trim(title), text = vim.trim(table.concat(lines, '\n')) }
+      local b = { win = w, frame = w, title = vim.trim(title), text = text(w) }
+      out[#out + 1] = b
+      by_win[w] = b
+    end
+  end
+  for _, i in ipairs(inner) do
+    local b = by_win[i.parent]
+    if b then
+      b.win, b.text = i.win, text(i.win)
     end
   end
   return out
@@ -67,6 +85,56 @@ local function in_draft()
   T.eq(draft_win, api.nvim_get_current_win(), 'current window is the draft')
 end
 
+-- The note extmarks in the draft, as sorted strings: "bracket R:C-C" (a
+-- bracket in the box border colour), "virt R:C <text>", "<group> R:C-R:C"
+-- (rows from 1, byte columns from 0)
+local notes = require('draft_beside.notes')
+local box = require('draft_beside.box')
+local function note_marks(buf)
+  local out = {}
+  for _, m in ipairs(api.nvim_buf_get_extmarks(buf or d.buf, notes.ns, 0, -1, { details = true })) do
+    local row, col, det = m[2] + 1, m[3], m[4]
+    if det.hl_group == 'DraftBesideNoteBracket' then
+      out[#out + 1] = ('bracket %d:%d-%d'):format(row, col, det.end_col)
+    elseif det.virt_text then
+      local t = ''
+      for _, c in ipairs(det.virt_text) do
+        t = t .. c[1]
+      end
+      out[#out + 1] = ('virt %d:%d %s'):format(row, col, t)
+    else
+      out[#out + 1] = ('%s %d:%d-%d:%d'):format(det.hl_group, row, col, det.end_row + 1, det.end_col)
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+-- Note marks against a list in any order
+local function marks_eq(want, what)
+  want = vim.deepcopy(want)
+  table.sort(want)
+  T.eq(want, note_marks(), what)
+end
+
+-- The cursor's screen cell in the draft window
+local function cell()
+  vim.cmd('redraw')
+  return { vim.fn.winline(), vim.fn.wincol() }
+end
+
+-- The draft window's first text line on screen
+local function screen_row(width)
+  vim.cmd('redraw')
+  local pos = api.nvim_win_get_position(draft_win)
+  local info = vim.fn.getwininfo(draft_win)[1]
+  local row = ''
+  for c = 1, width do
+    row = row .. vim.fn.screenstring(pos[1] + 2, pos[2] + info.textoff + c)
+  end
+  return row
+end
+
 T.before_each = function()
   sent = {}
   previews = 0
@@ -76,12 +144,17 @@ T.before_each = function()
 end
 
 T.after_each = function()
+  if find.is_open() then
+    find.cancel()
+    T.wait()
+  end
   if ask.is_open() then
     ask.cancel()
     T.wait(80)
   end
   for _, b in ipairs(boxes()) do
     pcall(api.nvim_win_close, b.win, true)
+    pcall(api.nvim_win_close, b.frame, true)
   end
   os.remove(reply_file)
   claude.poll()
@@ -239,12 +312,14 @@ T.test('app keys do nothing inside the ask box', function()
   T.set('ab|c')
   T.press('<M-CR>')
   T.type('abc')
-  T.press('<M-CR><M-r><C-s><C-p><C-f><M-x><D-s><D-f><D-k><D-S-k>')
+  T.press('<M-CR><M-S-CR><M-r><C-s><C-p><C-f><M-x><D-s><D-f><D-k><D-S-k>')
   T.expect('abc|')
   T.eq(1, #boxes(), 'boxes')
   T.eq({}, sent, 'messages')
   T.eq(0, previews, 'preview toggles')
-  T.press('<S-Left><M-CR><M-r><C-s><C-p>')
+  T.press('<D-g><F3><D-S-g><D-G><S-F3>')
+  T.expect('abc|')
+  T.press('<S-Left><M-CR><M-S-CR><M-r><C-s><C-p><D-f><C-f><D-g><F3><D-S-g><S-F3>')
   T.expect('ab<c]')
   T.eq(1, #boxes(), 'boxes')
   T.eq({}, sent, 'messages')
@@ -360,6 +435,95 @@ T.test('a reply held during the ask box is dropped when the ask is sent', functi
   T.eq(1, #sent, 'messages')
 end)
 
+-- ── the editor's find box next to Claude's boxes ──────────────────────────
+T.test('draft keys do nothing in the find box', function()
+  write_reply({ 'Reply' })
+  T.set('one |two')
+  T.press('<D-f>')
+  T.type('two')
+  T.press('<M-CR><M-S-CR><M-r><C-s><D-s><C-p>')
+  T.eq(true, find.is_open(), 'find box open')
+  T.eq(find.buf(), api.nvim_get_current_buf(), 'find box focused')
+  T.expect('two|')
+  T.eq({}, boxes(), 'Claude boxes')
+  T.eq({}, sent, 'messages')
+  T.eq(0, previews, 'preview toggles')
+  T.press('<CR>')
+  in_draft()
+  T.expect('one [two>')
+end)
+T.test('a reply arriving while the find box is open shows beside it', function()
+  T.set('one |two')
+  T.press('<D-f>')
+  T.type('tw')
+  write_reply({ 'Fresh reply' })
+  claude.poll()
+  T.eq({ 'Fresh reply' }, box_texts(), 'Claude boxes')
+  T.eq(find.buf(), api.nvim_get_current_buf(), 'find box keeps focus')
+  T.wait(500)
+  T.eq('i', api.nvim_get_mode().mode, 'mode')
+  T.eq(find.buf(), api.nvim_get_current_buf(), 'find box keeps focus after a pause')
+  T.press('<Esc>')
+  in_draft()
+  T.expect('one |two')
+  T.eq({ 'Fresh reply' }, box_texts(), 'Claude boxes')
+end)
+T.test('Cmd+F closes the reply box like any typed key and opens find', function()
+  write_reply({ 'Reply' })
+  T.set('ab|')
+  T.press('<M-r>')
+  T.eq(1, #boxes(), 'reply box')
+  T.press('<D-f>')
+  T.eq({}, boxes(), 'Claude boxes')
+  T.eq(true, find.is_open(), 'find box open')
+end)
+T.test('the find box uses the Claude box colours', function()
+  T.set('ab|')
+  T.press('<D-f>')
+  T.eq('NormalFloat:ModelessFindText,FloatBorder:ModelessFindBorder,FloatTitle:ModelessFindTitle',
+    vim.wo.winhighlight, 'winhighlight')
+  T.eq('DraftBesideBox', api.nvim_get_hl(0, { name = 'ModelessFindBorder' }).link, 'border')
+  T.eq('DraftBesideBoxText', api.nvim_get_hl(0, { name = 'ModelessFindText' }).link, 'text')
+end)
+
+T.test('the current match is drawn in Claude orange, unlike the other matches', function()
+  T.eq(0xd77757, api.nvim_get_hl(0, { name = 'ModelessFindCurrent' }).bg, 'current match colour')
+  T.set('beta |x beta y beta')
+  T.press('<D-f>beta')
+  vim.cmd.redraw()
+  local function cell(col)
+    local p = vim.fn.screenpos(draft_win, 1, col + 1)
+    return vim.fn.screenattr(p.row, p.col)
+  end
+  T.eq(true, cell(7) ~= cell(0), 'current differs from the first match')
+  T.eq(cell(0), cell(14), 'the others look alike')
+  T.press('<CR>')
+  T.expect('beta x [beta> y beta')
+  vim.cmd.redraw()
+  T.eq(true, cell(7) ~= cell(0) and cell(7) ~= cell(5), 'the selection shows on the match')
+end)
+
+-- ── one-line inputs (the ask box) ──────────────────────────────────────────
+for _, k in ipairs({ '<S-CR>', '<C-CR>', '<C-S-CR>', '<M-S-CR>', '<D-CR>', '<C-j>' }) do
+  T.test(k .. ' in the ask box adds no line break and sends nothing', function()
+    T.set('ab|')
+    T.press('<M-CR>')
+    T.type('a')
+    T.press(k)
+    T.type('b')
+    T.eq({ 'ab' }, api.nvim_buf_get_lines(0, 0, -1, false), 'one line')
+    T.eq({}, sent, 'messages')
+    T.press('<CR>', 80)
+    T.eq({ '[draft] note "' .. NAME .. '": ab' }, sent, 'messages')
+  end)
+end
+T.test('pasting lines into the ask box joins them with spaces', function()
+  vim.fn.setreg('+', { 'one', 'two' }, 'V')
+  T.set('ab|')
+  T.press('<M-CR><D-v>')
+  T.eq({ 'one two' }, api.nvim_buf_get_lines(0, 0, -1, false), 'one line')
+end)
+
 -- ── Claude's edits ─────────────────────────────────────────────────────────
 T.test('Claude\'s edit reloads as its own undo step', function()
   T.set('hello|')
@@ -381,11 +545,352 @@ end)
 T.test('highlighting survives Claude\'s edit', function()
   T.set('a|')
   T.wait(500)
-  vim.fn.writefile({ 'see https://x.io', '// note to Claude' }, path)
+  vim.fn.writefile({ 'see https://x.io', 'a ⟦note⟧' }, path)
   claude.poll()
   T.wait()
   T.eq('DraftBesideUrl', vim.fn.synIDattr(vim.fn.synID(1, 6, 1), 'name'), 'url')
-  T.eq('DraftBesideNote', vim.fn.synIDattr(vim.fn.synID(2, 4, 1), 'name'), 'note')
+  marks_eq({ 'DraftBesideNote 2:5-2:9', 'bracket 2:2-5', 'bracket 2:9-12', 'virt 2:2 ✻ ' }, 'note')
+end)
+
+
+-- ── notes to Claude: ⟦…⟧ ───────────────────────────────────────────────────
+-- Byte columns: ⟦ and ⟧ are 3 bytes each, so in "ab⟦note⟧cd" the ⟦ is 2-5,
+-- the text 5-9 and the ⟧ 9-12.
+local NOTE = { 'DraftBesideNote 1:5-1:9', 'bracket 1:2-5', 'bracket 1:9-12', 'virt 1:2 ✻ ' }
+
+T.test('Shift+Option+Enter typing inserts an empty note with the cursor in it', function()
+  T.set('ab|cd')
+  T.press('<M-S-CR>')
+  T.expect('ab⟦|⟧cd')
+  T.type('note')
+  T.expect('ab⟦note|⟧cd')
+  marks_eq(NOTE, 'marks')
+end)
+T.test('one Ctrl+Z removes an inserted note', function()
+  T.set('ab|')
+  T.type('xy')
+  T.press('<M-S-CR>')
+  T.expect('abxy⟦|⟧')
+  T.press('<C-z>')
+  T.eq({ 'abxy' }, api.nvim_buf_get_lines(0, 0, -1, false), 'text')
+  marks_eq({}, 'marks')
+  T.press('<C-y>')
+  T.eq({ 'abxy⟦⟧' }, api.nvim_buf_get_lines(0, 0, -1, false), 'text after redo')
+  marks_eq({ 'bracket 1:4-7', 'bracket 1:7-10', 'virt 1:4 ✻ ' }, 'marks after redo')
+end)
+T.test('Shift+Option+Enter on a selection wraps it, typing before the ⟧', function()
+  T.set('a[bc>d')
+  T.press('<M-S-CR>')
+  T.expect('a⟦bc|⟧d')
+  T.type('!')
+  T.expect('a⟦bc!|⟧d')
+  T.set('a<bc]d')
+  T.press('<M-S-CR>')
+  T.expect('a⟦bc|⟧d')
+end)
+T.test('wrapping a selection across lines', function()
+  T.set('a[b\nc>d')
+  T.press('<M-S-CR>')
+  T.expect('a⟦b\nc|⟧d')
+  marks_eq({ 'DraftBesideNote 1:4-2:1', 'bracket 1:1-4', 'bracket 2:1-4', 'virt 1:1 ✻ ' }, 'marks')
+end)
+T.test('one Ctrl+Z removes a wrap', function()
+  T.set('a[bc>d')
+  T.press('<M-S-CR>')
+  T.press('<C-z>')
+  T.eq({ 'abcd' }, api.nvim_buf_get_lines(0, 0, -1, false), 'text')
+  T.eq('i', api.nvim_get_mode().mode, 'mode')
+end)
+T.test('Shift+Option+Enter inside a note does nothing', function()
+  for _, s in ipairs({ 'ab⟦|note⟧', 'ab⟦no|te⟧', 'ab⟦note|⟧', 'ab⟦|⟧' }) do
+    T.set(s)
+    T.press('<M-S-CR>')
+    T.expect(s, s)
+  end
+end)
+T.test('Shift+Option+Enter on a selection in, across or around a note does nothing', function()
+  for _, s in ipairs({ 'ab⟦n[ot>e⟧', 'ab⟦[note>⟧', 'a[b⟦no>te⟧', 'ab⟦no[te⟧c>d', 'a[b⟦note⟧c>d', 'a[⟦⟧>b', 'a[b⟧>c' }) do
+    T.set(s)
+    T.press('<M-S-CR>')
+    T.expect(s, s)
+  end
+end)
+T.test('a note right after another one', function()
+  T.set('⟦a⟧|')
+  T.press('<M-S-CR>')
+  T.expect('⟦a⟧⟦|⟧')
+end)
+
+T.test('note rendering: brackets in the box border colour, text in its text colour, ✻ without mascot images', function()
+  T.set('ab⟦note⟧cd|')
+  marks_eq(NOTE, 'marks')
+  T.eq(0, vim.wo[draft_win].conceallevel, 'conceallevel')
+  local bracket = api.nvim_get_hl(0, { name = 'DraftBesideNoteBracket', link = false })
+  T.eq({ 0xd77757, nil }, { bracket.fg, bracket.bg }, 'bracket colours')
+  local hl = api.nvim_get_hl(0, { name = 'DraftBesideNote', link = false })
+  local box_text = api.nvim_get_hl(0, { name = 'DraftBesideBoxText', link = false })
+  T.eq({ box_text.fg, nil }, { hl.fg, hl.bg }, 'note colours: the box text colour, no background')
+  T.eq('ab✻ ⟦note⟧cd', screen_row(12), 'screen')
+end)
+T.test('note rendering with mascot images: the idle frame as placeholder cells', function()
+  local still = box.mascot_still
+  box.mascot_still = function(state)
+    return state == 'idle' and { id = 0x4d0200, cols = 3 } or nil
+  end
+  T.set('ab⟦note⟧cd|')
+  notes.render(d.buf, true)
+  box.mascot_still = still
+  local m = api.nvim_buf_get_extmarks(d.buf, notes.ns, { 0, 2 }, { 0, 2 }, { details = true })
+  local virt
+  for _, x in ipairs(m) do
+    virt = x[4].virt_text or virt
+  end
+  T.eq({ { require('draft_beside.kitty').cells(3), 'DraftBesideNoteMascot4d0200' }, { ' ', 'DraftBesideNote' } },
+    virt, 'virt text')
+  T.eq({ fg = 0x4d0200 }, api.nvim_get_hl(0, { name = 'DraftBesideNoteMascot4d0200' }), 'cell colours')
+  notes.render(d.buf, true)
+end)
+T.test('note rendering: two notes on a line, line start and end', function()
+  T.set('⟦a⟧ x ⟦b⟧|')
+  marks_eq({ 'DraftBesideNote 1:3-1:4', 'DraftBesideNote 1:13-1:14', 'bracket 1:0-3', 'bracket 1:10-13',
+    'bracket 1:14-17', 'bracket 1:4-7', 'virt 1:0 ✻ ', 'virt 1:10 ✻ ' }, 'marks')
+end)
+T.test('note rendering: across lines, an empty line, the end of the buffer', function()
+  T.set('a⟦one\n\ntwo⟧\n⟦⟧|')
+  marks_eq({ 'DraftBesideNote 1:4-3:3', 'bracket 1:1-4', 'bracket 3:3-6', 'bracket 4:0-3', 'bracket 4:3-6',
+    'virt 1:1 ✻ ', 'virt 4:0 ✻ ' }, 'marks')
+end)
+T.test('note rendering: a long note wrapping across screen lines', function()
+  local long = string.rep('word ', 30)
+  T.set('x ⟦' .. long .. '⟧ y|')
+  marks_eq({ ('DraftBesideNote 1:5-1:%d'):format(5 + #long), 'bracket 1:2-5',
+    ('bracket 1:%d-%d'):format(5 + #long, 8 + #long), 'virt 1:2 ✻ ' }, 'marks')
+end)
+T.test('broken notes: an unclosed ⟦ or a stray ⟧ shows red, nothing else coloured', function()
+  T.set('ab⟦cd\nef|')
+  marks_eq({ 'DraftBesideNoteBroken 1:2-1:5' }, 'unclosed')
+  T.set('ab⟧cd|')
+  marks_eq({ 'DraftBesideNoteBroken 1:2-1:5' }, 'stray')
+  T.set('⟦a⟦b⟧|')
+  marks_eq({ 'DraftBesideNote 1:7-1:8', 'DraftBesideNoteBroken 1:0-1:3', 'bracket 1:4-7', 'bracket 1:8-11',
+    'virt 1:4 ✻ ' }, 'second ⟦ before the ⟧')
+  T.set('⟦a⟧ ⟦b|')
+  marks_eq({ 'DraftBesideNote 1:3-1:4', 'DraftBesideNoteBroken 1:8-1:11', 'bracket 1:0-3', 'bracket 1:4-7',
+    'virt 1:0 ✻ ' }, 'unclosed after a note')
+  local hl = api.nvim_get_hl(0, { name = 'DraftBesideNoteBroken' })
+  T.eq(0xff5f5f, hl.fg, 'red')
+end)
+T.test('notes re-render after Claude rewrites the file', function()
+  T.set('a|')
+  T.wait(500)
+  vim.fn.writefile({ 'ab⟦note⟧cd' }, path)
+  claude.poll()
+  T.wait()
+  marks_eq(NOTE, 'marks')
+end)
+T.test('Claude removing the note the cursor is in: text and cursor stay sensible', function()
+  T.set('ab⟦no|te⟧cd')
+  T.wait(500)
+  vim.fn.writefile({ 'abcd' }, path)
+  claude.poll()
+  T.wait()
+  marks_eq({}, 'marks')
+  T.expect('abcd|')
+  T.set('xy ab⟦no|te⟧cd')
+  T.wait(500)
+  vim.fn.writefile({ 'xy ab⟦note changed by Claude⟧cd' }, path)
+  claude.poll()
+  T.wait()
+  T.expect('xy ab⟦no|te changed by Claude⟧cd')
+  T.eq(4, #note_marks(), 'marks')
+end)
+T.test('notes re-render after undo and redo', function()
+  T.set('ab|')
+  T.wait(400)
+  T.type('⟦x⟧')
+  marks_eq({ 'DraftBesideNote 1:5-1:6', 'bracket 1:2-5', 'bracket 1:6-9', 'virt 1:2 ✻ ' }, 'typed')
+  T.press('<C-z>')
+  T.eq({ 'ab' }, api.nvim_buf_get_lines(0, 0, -1, false), 'undone')
+  marks_eq({}, 'after undo')
+  T.press('<C-y>')
+  T.eq(4, #note_marks(), 'after redo')
+end)
+T.test('pasting a note renders it; a lone bracket shows red', function()
+  clip['+'] = { { 'x ⟦p⟧ y' }, 'v' }
+  T.set('ab|')
+  T.press('<D-v>')
+  marks_eq({ 'DraftBesideNote 1:7-1:8', 'bracket 1:4-7', 'bracket 1:8-11', 'virt 1:4 ✻ ' }, 'note')
+  clip['+'] = { { '⟧' }, 'v' }
+  T.set('ab|')
+  T.press('<D-v>')
+  marks_eq({ 'DraftBesideNoteBroken 1:2-1:5' }, 'bracket')
+end)
+T.test('Enter inside a note makes it multi-line', function()
+  T.set('ab⟦no|te⟧')
+  T.press('<CR>')
+  T.expect('ab⟦no\n|te⟧')
+  marks_eq({ 'DraftBesideNote 1:5-2:2', 'bracket 1:2-5', 'bracket 2:2-5', 'virt 1:2 ✻ ' }, 'marks')
+end)
+T.test('// lines are plain text', function()
+  T.set('// hello|')
+  T.eq('', vim.fn.synIDattr(vim.fn.synID(1, 4, 1), 'name'), 'syntax')
+  marks_eq({}, 'marks')
+end)
+
+-- The brackets are ordinary characters for the cursor
+local function steps(start, key, want)
+  T.set(start)
+  for _, w in ipairs(want) do
+    T.press(key)
+    T.expect(w, key .. ' to ' .. w)
+  end
+end
+T.test('→ steps one character at a time across brackets, also out of a note ending the line', function()
+  steps('a|b⟦no⟧c', '<Right>', { 'ab|⟦no⟧c', 'ab⟦|no⟧c', 'ab⟦n|o⟧c', 'ab⟦no|⟧c', 'ab⟦no⟧|c', 'ab⟦no⟧c|' })
+  steps('a⟦n|o⟧\nx', '<Right>', { 'a⟦no|⟧\nx', 'a⟦no⟧|\nx' })
+  steps('a|⟦⟧b', '<Right>', { 'a⟦|⟧b', 'a⟦⟧|b', 'a⟦⟧b|' })
+end)
+T.test('← steps one character at a time across brackets, into a note from the right', function()
+  steps('ab⟦no⟧c|', '<Left>', { 'ab⟦no⟧|c', 'ab⟦no|⟧c', 'ab⟦n|o⟧c', 'ab⟦|no⟧c', 'ab|⟦no⟧c', 'a|b⟦no⟧c' })
+  steps('a⟦⟧b|', '<Left>', { 'a⟦⟧|b', 'a⟦|⟧b', 'a|⟦⟧b' })
+end)
+T.test('every ←/→ press moves the cursor one cell on screen', function()
+  local text = 'ab⟦no⟧c⟦⟧d'
+  T.set('|' .. text)
+  local last = cell()
+  for i = 1, vim.fn.strchars(text) do
+    T.press('<Right>')
+    local now = cell()
+    -- the mascot (✻ and a space) stands between the positions before and after a ⟦
+    T.eq(true, now[2] > last[2], ('→ %d moves (%s)'):format(i, T.render()))
+    last = now
+  end
+  T.expect(text .. '|')
+  for i = 1, vim.fn.strchars(text) do
+    T.press('<Left>')
+    local now = cell()
+    T.eq(true, now[2] < last[2], ('← %d moves (%s)'):format(i, T.render()))
+    last = now
+  end
+  T.expect('|' .. text)
+end)
+T.test('Shift+←/→ select one character at a time across brackets', function()
+  steps('ab⟦no|⟧cd', '<S-Right>', { 'ab⟦no[⟧>cd', 'ab⟦no[⟧c>d' })
+  steps('ab⟦|no⟧cd', '<S-Left>', { 'ab<⟦]no⟧cd', 'a<b⟦]no⟧cd' })
+end)
+T.test('Backspace or Delete in an empty note removes both brackets', function()
+  T.set('ab⟦|⟧cd')
+  T.press('<BS>')
+  T.expect('ab|cd')
+  T.set('ab⟦|⟧cd')
+  T.press('<Del>')
+  T.expect('ab|cd')
+  T.eq({}, note_marks(), 'marks')
+end)
+T.test('Backspace/Delete on a note bracket unwrap the note, one Ctrl+Z restores it', function()
+  T.set('ab⟦note⟧|cd')
+  T.press('<BS>')
+  T.expect('abnote|cd')
+  T.eq({}, note_marks(), 'no marks left')
+  T.press('<C-z>')
+  T.eq({ 'ab⟦note⟧cd' }, api.nvim_buf_get_lines(0, 0, -1, false), 'undo restores the note')
+  T.set('ab⟦|note⟧cd')
+  T.press('<BS>')
+  T.expect('ab|notecd')
+  T.set('ab|⟦note⟧cd')
+  T.press('<Del>')
+  T.expect('ab|notecd')
+  T.set('ab⟦note|⟧cd')
+  T.press('<Del>')
+  T.expect('abnote|cd')
+  T.set('ab⟦⟧|cd')
+  T.press('<BS>')
+  T.expect('ab|cd')
+  T.set('a⟦one\ntwo⟧|b')
+  T.press('<BS>')
+  T.expect('aone\ntwo|b')
+end)
+T.test('Backspace/Delete on an unpaired bracket delete just it', function()
+  T.set('ab⟦|note')
+  T.press('<BS>')
+  T.expect('ab|note')
+  T.set('ab note⟧|')
+  T.press('<BS>')
+  T.expect('ab note|')
+end)
+T.test('Option+Backspace on a note bracket unwraps the note, elsewhere deletes a word', function()
+  steps('ab⟦one two⟧|', '<M-BS>', { 'abone two|', 'abone |', '|' })
+  steps('ab⟦one two|⟧', '<M-BS>', { 'ab⟦one |⟧', 'ab⟦|⟧', 'ab|' })
+end)
+T.test('Option+←/→ treat brackets as word ends', function()
+  steps('one |ab⟦note⟧cd two', '<M-f>', { 'one ab|⟦note⟧cd two', 'one ab⟦note|⟧cd two', 'one ab⟦note⟧cd| two' })
+  steps('one ab⟦note⟧cd| two', '<M-b>', { 'one ab⟦note⟧|cd two', 'one ab⟦|note⟧cd two', 'one |ab⟦note⟧cd two' })
+  T.set('one |ab⟦note⟧cd two')
+  T.press('<M-S-Right>')
+  T.expect('one [ab>⟦note⟧cd two')
+  T.press('<M-S-Right>')
+  T.expect('one [ab⟦note>⟧cd two')
+end)
+T.test('selecting and deleting a whole note', function()
+  T.set('a[b⟦note⟧c>d')
+  T.press('<BS>')
+  T.expect('a|d')
+  marks_eq({}, 'marks')
+  T.set('ab⟦no[te⟧c>d')
+  T.press('<BS>')
+  T.expect('ab⟦no|d')
+  marks_eq({ 'DraftBesideNoteBroken 1:2-1:5' }, 'broken')
+end)
+T.test('Option+Enter asks about a selection with a note in it', function()
+  T.set('x [⟦ab⟧> y')
+  T.press('<M-CR>')
+  T.eq('Claude · 1:3-6', boxes()[1].title, 'title')
+  T.type('q')
+  T.press('<CR>', 80)
+  T.eq({ '[draft] ask "' .. NAME .. '" line 1:3-6 («⟦ab⟧»): q' }, sent, 'messages')
+  T.set('x ⟦a[b> c⟧')
+  T.press('<M-CR>')
+  T.type('q')
+  T.press('<CR>', 80)
+  T.eq('[draft] ask "' .. NAME .. '" line 1:5 («b»): q', sent[2], 'inside a note')
+end)
+T.test('Ctrl+S inside a note saves as usual', function()
+  T.set('ab⟦no|te⟧')
+  T.press('<C-s>')
+  T.eq({ '[draft] saved "' .. NAME .. '"' }, sent, 'messages')
+  T.expect('ab⟦no|te⟧')
+end)
+T.test('a reply box closes on Shift+Option+Enter, which inserts the note', function()
+  write_reply({ 'Reply' })
+  T.set('ab|')
+  T.press('<M-r>')
+  T.eq(1, #boxes(), 'boxes')
+  T.press('<M-S-CR>')
+  T.eq({}, boxes(), 'boxes')
+  T.expect('ab⟦|⟧')
+  write_reply({ 'Reply' })
+  T.press('<M-r>')
+  T.type('x')
+  T.eq({}, boxes(), 'boxes after typing')
+  T.expect('ab⟦x|⟧')
+end)
+T.test('in the ask box: Shift+Option+Enter does nothing, brackets are plain text', function()
+  T.set('ab|')
+  T.press('<M-CR>')
+  T.type('a')
+  T.press('<M-S-CR>')
+  T.expect('a|')
+  T.type('⟦x⟧')
+  T.expect('a⟦x⟧|')
+  T.press('<Left>')
+  T.expect('a⟦x|⟧')
+  T.press('<BS><Del>')
+  T.expect('a⟦|')
+  T.eq({}, note_marks(api.nvim_get_current_buf()), 'no note marks in the box')
+  T.press('<S-Left><M-S-CR>')
+  T.expect('a<⟦]')
+  T.eq(1, #boxes(), 'boxes')
+  T.eq({}, sent, 'messages')
 end)
 
 -- ── look ───────────────────────────────────────────────────────────────────
@@ -430,4 +935,32 @@ T.test('Claude boxes use the box colours', function()
     vim.wo[b.win].winhighlight, 'winhighlight')
 end)
 
+T.test('ask box: one column of padding each side, height includes the cursor slot', function()
+  T.set('ab|')
+  T.press('<M-CR>')
+  local b = boxes()[1]
+  local frame = api.nvim_win_get_config(b.frame)
+  local input = api.nvim_win_get_config(b.win)
+  T.eq({ 'win', b.frame, 1 }, { input.relative, input.win, input.col }, 'input sits inside the box, one column in')
+  -- The box grows with the text up to its maximum width, then wraps; at the
+  -- maximum the input holds "› " + text + one cell for the cursor
+  local inner = require('draft_beside.box').max_width() - 2
+  for _, case in ipairs({ { inner - 3, 1 }, { inner - 2, 2 }, { inner + 10, 2 } }) do
+    local n, h = case[1], case[2]
+    -- Replace the text the way typing does, so the cursor's slot at the end
+    -- of the line stays there
+    local buf = api.nvim_win_get_buf(b.win)
+    api.nvim_buf_set_text(buf, 0, 0, 0, #api.nvim_buf_get_lines(buf, 0, 1, false)[1], { '' })
+    api.nvim_buf_set_text(buf, 0, 0, 0, 0, { string.rep('x', n) })
+    api.nvim_win_set_cursor(b.win, { 1, n })
+    vim.api.nvim_exec_autocmds('TextChangedI', { buffer = api.nvim_win_get_buf(b.win) })
+    T.wait(60)
+    input = api.nvim_win_get_config(b.win)
+    frame = api.nvim_win_get_config(b.frame)
+    T.eq(h, input.height, n .. ' characters: height')
+    T.eq(frame.width - 2, input.width, n .. ' characters: padding')
+    local view = api.nvim_win_call(b.win, vim.fn.winsaveview)
+    T.eq({ 1, 0 }, { view.topline, view.skipcol or 0 }, n .. ' characters: nothing scrolled out of view')
+  end
+end)
 T.run('draft client')

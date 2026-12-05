@@ -51,6 +51,7 @@ local look = require('draft_beside.look')
 local box = require('draft_beside.box')
 local claude = require('draft_beside.claude')
 local ask = require('draft_beside.ask')
+local notes = require('draft_beside.notes')
 
 _G.DraftBeside = { header = look.header, status = look.status }
 vim.o.tabline = '%!v:lua.DraftBeside.header()'
@@ -81,10 +82,16 @@ on('UIEnter', function()
   look.send_logo()
   look.show_spacer(false)
   box.mascot_load()
+  notes.render(d.buf, true)
   claude.watch()
   vim.uv.new_timer():start(300, 300, vim.schedule_wrap(claude.poll))
 end)
 on({ 'TextChanged', 'InsertLeave', 'CursorHoldI', 'FocusLost' }, claude.autosave)
+on({ 'TextChanged', 'TextChangedI', 'TextChangedP' }, function(ev)
+  if ev.buf == d.buf then
+    notes.render(ev.buf)
+  end
+end)
 on('BufWritePost', function(ev)
   claude.on_write(ev.buf)
 end)

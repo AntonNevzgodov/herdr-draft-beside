@@ -72,6 +72,9 @@ For `linear` and `linear-doc` drafts, a key toggles a rendered preview:
 
 While `.<name>.preview` exists next to the draft, the preview is on and Claude's pane is hidden in a side tab. If the status is `blocked` then, tell the user that Claude needs approval and how to show its pane.
 
-## `//` notes
+## Notes to Claude: `⟦…⟧`
 
-Lines starting with `//` are notes to Claude. The editor only highlights them; Claude reads and removes them on the next `saved` message.
+A note is the text between `⟦` (U+27E6) and `⟧` (U+27E7) in the draft, inline or across lines. The first `⟧` after a `⟦` closes it; notes don't nest.
+
+- The editor inserts notes (a key inserts `⟦⟧` with the cursor inside, or wraps the selection) and marks them as notes; the brackets stay visible. A bracket without its partner is shown as broken. Deleting one bracket of a note removes its partner too, so the note turns back into plain text.
+- Claude reads them on a `saved` message, acts on them and removes each note including its brackets.

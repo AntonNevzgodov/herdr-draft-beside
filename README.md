@@ -24,14 +24,14 @@ The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.m
 
 ## In the editor
 
-The editor is modeless: you're always typing, and the usual macOS keys work (Shift+arrows select, Option+arrows move by word, Cmd+arrows to the line start/end, Option/Cmd+Backspace, Cmd+C/X/V, Cmd+Z / Cmd+Shift+Z). Typing over a selection replaces it.
+The editor is modeless: you're always typing, and the usual macOS keys work (Shift+arrows select, Option+arrows move by word, Cmd+arrows to the line start/end, Option/Cmd+Backspace, Cmd+C/X/V, Cmd+Z / Cmd+Shift+Z, Cmd+F to find with Cmd+G / Cmd+Shift+G or F3 / Shift+F3 for the next / previous match). Typing over a selection replaces it.
 
 | Key | Does |
 |---|---|
 | `Option+Enter` | Ask Claude about the selection; with nothing selected, a note on the whole draft |
 | `Option+R` | Show Claude's last reply again |
 | `Ctrl+S` / `Cmd+S` | Ask Claude to look at your edits |
-| `// …` line | Note to Claude, picked up on the next save and then removed |
+| `Shift+Option+Enter` | Insert a note to Claude, shown in Claude's orange after the mascot (wraps a selection); Claude acts on it at the next save and removes it |
 | `Ctrl+Z` / `Cmd+Z` | Undo, including Claude's edits |
 | `Ctrl+P` | Rendered Markdown preview (Linear drafts) |
 | `Ctrl+Q` | Close the draft (saves first) |

@@ -107,6 +107,64 @@ local function back_to_insert()
   end)
 end
 
+-- ── one-line inputs ────────────────────────────────────────────────────────
+-- Keys that would break the line: Shift/Ctrl/Option/Cmd+Enter and Ctrl+J
+local LINE_BREAKS = { '<S-CR>', '<C-CR>', '<C-S-CR>', '<M-CR>', '<M-S-CR>', '<D-CR>', '<D-S-CR>', '<NL>', '<S-NL>' }
+local single = {}
+
+-- Keeps buf, a one-line input (a prompt box), to one line: the line break
+-- keys do nothing (map Enter yourself), pastes join their lines with
+-- spaces, and anything else that adds a line (a register insert) is joined
+-- back with the cursor kept on the same character
+function M.single_line(buf)
+  single[buf] = true
+  M.map({ { desc = 'line break (one-line input)', lhs = LINE_BREAKS, typing = M.NOP, selecting = M.NOP } },
+    { buffer = buf })
+  vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI' }, {
+    buffer = buf,
+    callback = function()
+      local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+      if #lines < 2 then
+        return
+      end
+      local win = vim.fn.bufwinid(buf)
+      local col
+      if win ~= -1 then
+        local c = vim.api.nvim_win_get_cursor(win)
+        col = c[2]
+        for i = 1, c[1] - 1 do
+          col = col + #lines[i] + 1
+        end
+      end
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { table.concat(lines, ' ') })
+      if col then
+        vim.api.nvim_win_set_cursor(win, { 1, col })
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd('BufWipeout', {
+    buffer = buf,
+    callback = function()
+      single[buf] = nil
+    end,
+  })
+end
+
+-- Pastes (Ctrl/Cmd+V and the terminal's own) into a one-line input join
+-- their lines with spaces
+local function wrap_paste()
+  local paste = vim.paste
+  vim.paste = function(lines, phase)
+    if single[vim.api.nvim_get_current_buf()] and #lines > 1 then
+      if lines[#lines] == '' and (phase == -1 or phase == 3) then
+        lines = vim.list_slice(lines, 1, #lines - 1)
+      end
+      lines = { table.concat(lines, ' ') }
+    end
+    return paste(lines, phase)
+  end
+end
+
 function M.quit()
   opts.before_quit()
   vim.cmd.qall()
@@ -131,6 +189,7 @@ function M.setup(o)
   -- The cursor end of a selection is just past it, so four Shift+→ select
   -- four characters and a selection can reach the end of a line
   vim.o.selection = 'exclusive'
+  wrap_paste()
 
   local group = vim.api.nvim_create_augroup('modeless', { clear = true })
   vim.api.nvim_create_autocmd('ModeChanged', { group = group, pattern = '*:n', callback = back_to_insert })
@@ -149,6 +208,8 @@ function M.setup(o)
     end,
   })
 
+  local find = require('modeless.find')
+  vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI' }, { group = group, callback = find.on_change })
   -- Ends a selection motion: an empty selection goes back to typing
   vim.keymap.set('v', '<Plug>(modeless-settle)', edit.settle, { expr = true, replace_keycodes = true })
   -- Ctrl+G would turn a selection into Visual mode, where letters are

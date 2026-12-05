@@ -30,7 +30,7 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 1. Write the initial content (or nothing) to `<scratchpad>/<file name>`.
 2. Run `"${CLAUDE_SKILL_DIR}/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes.
 3. With several drafts open, say which pane holds which.
-4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = preview (Linear).
+4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to Claude, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = preview (Linear).
 
 `Ctrl+P` (Linear drafts) swaps this pane for a glow preview and parks Claude in a side tab, where it keeps working; `Ctrl+P` again or `q` in glow brings it back. While `.<name>.preview` exists, don't open new drafts.
 
@@ -45,12 +45,12 @@ The file is `<scratchpad>/<name>.md`. "Edited" or "look" in chat counts as a sav
 ## Handling
 
 1. Read the draft right before every Edit; the file on disk is the truth, never revert the user's changes. Prefer small Edits; if one fails because the editor autosaved, Read again and redo it.
-2. On a save, lines starting with `//` are notes to Claude: quote them in chat as a blockquote, act on them, and remove them in the same edit. Without notes, respect the user's wording and fix only clear problems.
+2. On a save, `⟦…⟧` passages are notes to Claude: quote them in chat as a blockquote, act on them, and remove each note including its brackets in the same edit. Without notes, respect the user's wording and fix only clear problems.
 3. Reply in one to three short lines ("Looks good", what was fixed, or what changed and why), never repeating draft text. Write it to `<scratchpad>/.<name>.reply` after the last Edit and give the same text in chat. Every `[draft]` message gets a reply file for the draft it names (other drafts changed along the way get their own); a request typed in this pane gets a chat answer only.
 
 ## Finishing
 
-Never publish on your own: "send it", "post it", "ship it" and the like mean the Finish step above; anything more needs a clear yes.
+Never publish on your own: "send it", "post it", "ship it" and the like mean the Finish step above; anything more needs a clear yes. While the draft still contains `⟦` or `⟧`, don't finish: tell the user.
 
 - **Slack:** replace each `@Name` with `<@USER_ID>` (`slack_search_users`), save with `slack_send_message_draft` (load it via ToolSearch), then give the link `slack://channel?team=<TEAM_ID>&id=<CHANNEL_ID>`, adding `&message=<thread_ts>` for a thread reply. `<TEAM_ID>` (T…) is in the Slack app's `~/Library/Application Support/Slack/storage/root-state.json` (`workspaces`). Post for real only after a clear yes.
 - **Linear:** ask "Post this as a comment on ENG-123?" (or, for a doc, where it belongs) and call `save_comment` / `save_document` only after a yes; then give the link.

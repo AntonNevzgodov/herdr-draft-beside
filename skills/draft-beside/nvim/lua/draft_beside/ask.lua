@@ -1,7 +1,11 @@
--- The request input: a Claude box holding a real one-line buffer in insert
--- mode, so the editor's typing keys work in it. With a selection the request
--- is an ask about it (its place goes in the box title, "3:5-12"); without,
--- a note on the whole draft. The "› " prompt is inline virtual text.
+-- The request input: a Claude box with a real buffer in insert mode inside
+-- it, so the editor's typing keys work there. With a selection the request is
+-- an ask about it (its place goes in the box title, "3:5-12"); without, a
+-- note on the whole draft. The "› " prompt is inline virtual text.
+--
+-- The box (border, title, mascot) and the input are two windows: the input
+-- sits inside the box one column in from each side. Floating windows have no
+-- padding of their own, and wrapped text would otherwise run into the border.
 local d = require('draft_beside.draft')
 local box = require('draft_beside.box')
 local claude = require('draft_beside.claude')
@@ -55,18 +59,32 @@ local function text(c)
   return table.concat(vim.api.nvim_buf_get_lines(c.buf, 0, -1, false), ' ')
 end
 
+-- Continuation lines start under the text, after the "› " prompt
+local PROMPT = '› '
+local SHIFT = 2
+
 -- Grows the box with the text up to the usual maximum width, then wraps.
--- The content is "› " + text + a cell for the cursor, plus one column of
--- padding on either side.
+-- The input holds "› " + text + a one-cell slot for the cursor (inline
+-- virtual text at the end of the line, see M.open); the box is two columns
+-- wider for the padding. The height is Neovim's own count of the wrapped
+-- lines, slot included: text that exactly fills a line puts the cursor on
+-- the next one, and a window one line short would scroll the text away.
 local function fit()
-  if not cur or not box.valid(cur.box) then
+  if not cur or not box.valid(cur.box) or not vim.api.nvim_win_is_valid(cur.win) then
     return
   end
+  local need = vim.fn.strdisplaywidth(PROMPT .. text(cur)) + 1
   local minw = math.min(48, vim.o.columns - 8)
-  local w = math.max(minw, math.min(box.max_width(), vim.fn.strdisplaywidth('› ' .. text(cur) .. ' ')))
-  box.resize(cur.box, w + 2, cur.box.height)
-  local h = vim.api.nvim_win_text_height(cur.box.win, {}).all
-  box.resize(cur.box, w + 2, h)
+  local w = math.max(minw, math.min(box.max_width(), need + 2))
+  local function place(h)
+    box.resize(cur.box, w, h)
+    vim.api.nvim_win_set_config(cur.win, { relative = 'win', win = cur.box.win, row = 0, col = 1, width = w - 2, height = h })
+  end
+  place(vim.api.nvim_win_get_height(cur.win))
+  place(vim.api.nvim_win_text_height(cur.win, {}).all)
+  vim.api.nvim_win_call(cur.win, function()
+    vim.fn.winrestview({ topline = 1, skipcol = 0 })
+  end)
 end
 
 -- Closes the box and goes back to typing in the draft where the cursor was
@@ -81,6 +99,9 @@ local function finish(send)
     if vim.api.nvim_win_is_valid(c.origin) then
       vim.api.nvim_set_current_win(c.origin)
       edit.leave(c.pos[1], c.pos[2])
+    end
+    if vim.api.nvim_win_is_valid(c.win) then
+      vim.api.nvim_win_close(c.win, true)
     end
     box.close(c.box)
     local sending = send and not request:match('^%s*$')
@@ -112,6 +133,7 @@ end
 function M.on_resize()
   if cur then
     box.reposition(cur.box)
+    fit()
   end
 end
 
@@ -129,18 +151,37 @@ function M.open(with_selection)
   c.buf = vim.api.nvim_create_buf(false, true)
   vim.bo[c.buf].bufhidden = 'wipe'
   vim.api.nvim_buf_set_extmark(c.buf, ns, 0, 0, {
-    virt_text = { { ' › ', 'DraftBesideBoxText' } }, virt_text_pos = 'inline', right_gravity = false,
+    virt_text = { { PROMPT, 'DraftBesideBoxText' } }, virt_text_pos = 'inline', right_gravity = false,
+  })
+  -- The cursor's slot: stays at the end of the line as text is typed
+  vim.api.nvim_buf_set_extmark(c.buf, ns, 0, 0, {
+    virt_text = { { ' ', 'DraftBesideBoxText' } }, virt_text_pos = 'inline', right_gravity = true,
   })
   cur = c
   claude.input_opened()
-  c.box = box.open({ buf = c.buf, enter = true, focusable = true, zindex = 400, state = 'idle',
-    subtitle = c.where and c.where:gsub('^lines? ', ''), width = math.min(48, vim.o.columns - 8) + 2, height = 1 })
-  local wo = vim.wo[c.box.win]
+  local frame = vim.api.nvim_create_buf(false, true)
+  vim.bo[frame].bufhidden = 'wipe'
+  local w = math.min(48, vim.o.columns - 8)
+  c.box = box.open({ buf = frame, zindex = 400, state = 'idle',
+    subtitle = c.where and c.where:gsub('^lines? ', ''), width = w, height = 1 })
+  c.win = vim.api.nvim_open_win(c.buf, true, { relative = 'win', win = c.box.win, row = 0, col = 1,
+    width = w - 2, height = 1, style = 'minimal', zindex = 401, focusable = true })
+  local wo = vim.wo[c.win]
+  wo.winhighlight = 'NormalFloat:DraftBesideBoxText'
+  wo.wrap = true
   wo.linebreak = false
+  wo.smoothscroll = false
   wo.breakindent = true
-  wo.breakindentopt = 'shift:3'
+  wo.breakindentopt = 'shift:' .. SHIFT
+  require('modeless').single_line(c.buf)
   require('draft_beside.keys').box(c.buf)
-  vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI' }, { buffer = c.buf, callback = fit })
+  -- Scheduled, so a burst of typed text has landed before the box is sized
+  vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'CursorMovedI' }, {
+    buffer = c.buf,
+    callback = function()
+      vim.schedule(fit)
+    end,
+  })
   -- Clicking outside or any other way out of the box cancels the request
   vim.api.nvim_create_autocmd('WinLeave', {
     buffer = c.buf,

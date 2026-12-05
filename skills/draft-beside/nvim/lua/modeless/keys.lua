@@ -5,9 +5,12 @@
 -- <C-u>, Cmd+Shift+←/→ as <S-D-Left>/<S-D-Right>, and Cmd+letter keys
 -- Ghostty doesn't take for itself as <D-c>, <D-z>… The Ctrl and Cmd
 -- versions of copy, cut, paste, undo, redo, save and find are the same key.
+-- Find's next / previous match is Cmd+G / Cmd+Shift+G, with F3 / Shift+F3
+-- for when the terminal keeps Cmd+G for itself.
 return function()
   local m = require('modeless')
   local edit = require('modeless.edit')
+  local find = require('modeless.find')
   local NATIVE, NOP, cmd = m.NATIVE, m.NOP, m.cmd
 
   -- Ends the selection, typing at its start, end or cursor end, then runs
@@ -42,7 +45,26 @@ return function()
   local up, down = '<C-\\><C-o>gk', '<C-\\><C-o>gj'
   local paste = cmd(edit.paste)
   local undo, redo = cmd(edit.undo), cmd(edit.redo)
-  local find = '<C-\\><C-o>/'
+  -- Find's box opens from typing; on a selection, the selection is noted
+  -- while it is still there and then dropped, so the editor is typing
+  -- behind the box
+  local open_find = cmd(find.open)
+  local function open_find_on_selection()
+    find.capture()
+    return edit.drop_keys('cursor') .. open_find
+  end
+  -- Next / previous match; without a term yet they open the box too
+  local function find_step(forward)
+    local step = cmd(function()
+      find.step(forward)
+    end)
+    return {
+      typing = step,
+      selecting = function()
+        return find.term and step or open_find_on_selection()
+      end,
+    }
+  end
 
   local keys = {}
 
@@ -66,7 +88,8 @@ return function()
       unused[#unused + 1] = '<' .. mods .. c .. '>'
     end
   end
-  keys[#keys + 1] = { desc = 'unused Option/Cmd key', lhs = unused, typing = NOP, selecting = NOP, normal = NOP }
+  keys[#keys + 1] = { desc = 'unused Option/Cmd key', lhs = unused, typing = NOP, selecting = NOP, normal = NOP,
+    cmdline = NOP }
 
   vim.list_extend(keys, {
     -- ── navigation ──
@@ -91,7 +114,8 @@ return function()
     entry({ desc = 'Shift+Option+→', lhs = { '<M-S-Right>', '<M-F>' } }, select(move('word', true))),
     entry({ desc = 'Cmd+Shift+← / Shift+Home', lhs = { '<S-D-Left>', '<S-Home>' } }, select(move('line', false))),
     entry({ desc = 'Cmd+Shift+→ / Shift+End', lhs = { '<S-D-Right>', '<S-End>' } }, select(move('line', true))),
-    { desc = 'Esc', lhs = '<Esc>', typing = NOP, selecting = drop('cursor') },
+    -- Esc while typing ends find's highlighting
+    { desc = 'Esc', lhs = '<Esc>', typing = cmd(find.clear), selecting = drop('cursor') },
 
     -- ── editing ── (printable keys and Enter are Neovim's own: they replace
     -- a selection in Select mode)
@@ -113,7 +137,9 @@ return function()
     { desc = 'Ctrl+S / Cmd+S save', lhs = { '<C-s>', '<D-s>' }, typing = '<Cmd>write<CR>', selecting = '<Cmd>write<CR>',
       normal = '<Cmd>write<CR>' },
     { desc = 'Ctrl+Q quit', lhs = '<C-q>', typing = cmd(m.quit), selecting = cmd(m.quit), normal = cmd(m.quit) },
-    { desc = 'Ctrl+F / Cmd+F find', lhs = { '<C-f>', '<D-f>' }, typing = find, selecting = drop('start', find) },
+    { desc = 'Ctrl+F / Cmd+F find', lhs = { '<C-f>', '<D-f>' }, typing = open_find, selecting = open_find_on_selection },
+    entry({ desc = 'Cmd+G / F3 next match', lhs = { '<D-g>', '<F3>' } }, find_step(true)),
+    entry({ desc = 'Cmd+Shift+G / Shift+F3 previous match', lhs = { '<D-S-g>', '<D-G>', '<S-F3>' } }, find_step(false)),
     -- One normal-mode command; on a selection, one Visual-mode command on it
     { desc = 'Ctrl+O', lhs = '<C-o>', typing = NATIVE, selecting = NATIVE },
   })
