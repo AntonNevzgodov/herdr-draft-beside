@@ -1,6 +1,6 @@
 ---
 name: draft-beside
-description: Live co-editing of a draft (chat message, Linear comment or doc, email, any other text) with the user in an editor pane beside Claude inside herdr; the user talks to Claude from the editor. Use when the user says "draft beside", "draft together", asks to draft a message, comment, doc or email together in a shared editor, or invokes /draft-beside.
+description: Live co-editing of a draft (Slack message, Linear comment or doc, email, GitHub comment/PR/issue, commit message, prompt for another agent, Notion page, any other text) with the user in an editor pane beside Claude inside herdr; the user talks to Claude from the editor. Use whenever the user says "draft beside" (also "draft together"), asks to draft something together in a shared editor, or invokes /draft-beside.
 ---
 
 # Draft beside
@@ -32,7 +32,7 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 ## Opening
 
 1. Write the initial content (or nothing) to `<scratchpad>/<file name>`.
-2. Run `"${CLAUDE_SKILL_DIR}/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes.
+2. Run `"${CLAUDE_SKILL_DIR}/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. If it stops because jq is missing, ask the user once whether to install it (`brew install jq` on macOS), and after a yes install it and run the script again. A missing or old Neovim is handled in the pane itself.
 3. With several drafts open, say which pane holds which.
 4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to Claude, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = preview (Markdown drafts).
 
@@ -45,6 +45,7 @@ If the user asks for the services' real icons or logos, say it downloads their s
 - `[draft] saved "<name>"`: the user saved and wants Claude to look.
 - `[draft] ask "<name>" <where> («<quote>»): <request>`: about that passage. `<where>` is `line L:C1-C2`, `lines L1:C1-L2:C2` (columns in characters) or `lines A-B`; positions can shift, so find the passage by the quote (the selected text, lines joined with ` ⏎ `, cut at 160 characters).
 - `[draft] note "<name>": <request>`: about the whole draft.
+- `[draft] setup "<name>": <what's missing>`: the draft's pane needs Neovim 0.12 or newer and the user pressed Enter to have Claude install it, which is their go-ahead. On macOS run `brew install neovim` (or `brew upgrade neovim`); without Homebrew, say how to install it. The pane starts the editor by itself once Neovim is there; confirm in chat, no reply file.
 
 The file is `<scratchpad>/<name>.md`. "Edited" or "look" in chat counts as a save.
 

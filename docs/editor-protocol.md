@@ -4,9 +4,9 @@ What an editor needs to do to be the user's side of a draft. `skills/draft-besid
 
 ## Start-up
 
-`scripts/open-draft.sh` opens the editor in a herdr pane beside Claude with:
+`scripts/open-draft.sh` opens a herdr pane beside Claude running `scripts/launch.sh`, which shows the destination's icon, name and "Loading…" and then replaces itself with the editor, so quitting the editor closes the pane. The editor gets:
 
-- the draft file as its argument: `<dir>/<name>.md`, where `<name>` starts with the destination (`slack`, `linear`, `linear-doc`, `email`, `github`, `commit`, `prompt`, `notion`, `text`), for example `slack #general (release notes).md`
+- the draft file as its argument: `<dir>/<name>.md`, where `<name>` starts with the destination, one of the keys of `assets/destinations.json` (label, colour, icon and whether it is Markdown), for example `slack #general (release notes).md`
 - `DRAFT_AGENT_PANE`: Claude's herdr pane ID
 
 All paths below are relative to the skill folder (`skills/draft-beside/`) unless they name the draft's directory.

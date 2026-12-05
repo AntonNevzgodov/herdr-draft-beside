@@ -50,6 +50,7 @@ vim.o.guicursor = 'a:ver25-blinkwait500-blinkon500-blinkoff500'
 
 local d = require('draft_beside.draft')
 d.root = root
+d.load()
 local look = require('draft_beside.look')
 local box = require('draft_beside.box')
 local claude = require('draft_beside.claude')

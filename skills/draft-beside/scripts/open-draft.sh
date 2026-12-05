@@ -14,9 +14,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 name="$(basename "$file" .md)"
 label="✎ draft"
 
-if ! command -v nvim >/dev/null; then
-  echo "Neovim (nvim) is required" >&2
-  exit 4
+# jq reads herdr's JSON and the destination list, here and in the pane
+if ! command -v jq >/dev/null; then
+  echo "jq is required (macOS: brew install jq)" >&2
+  exit 5
 fi
 
 if [[ "${HERDR_ENV:-}" != 1 ]]; then
@@ -24,13 +25,12 @@ if [[ "${HERDR_ENV:-}" != 1 ]]; then
   exit 3
 fi
 
-case "$name" in
-  "slack "* | "linear "* | "linear-doc "* | "email "* | "github "* | "commit "* | "prompt "* | "notion "* | "text "*) ;;
-  *)
-    echo "file name must start with slack, linear, linear-doc, email, github, commit, prompt, notion or text: $name" >&2
-    exit 2
-    ;;
-esac
+# The destination is the file name's first word, one of assets/destinations.json
+dests="$root/assets/destinations.json"
+if ! jq -e --arg d "${name%% *}" 'has($d)' "$dests" >/dev/null; then
+  echo "file name must start with one of: $(jq -r 'keys_unsorted | join(", ")' "$dests"): $name" >&2
+  exit 2
+fi
 
 touch "$file"
 
@@ -41,23 +41,42 @@ tab=$(jq -r --arg p "$HERDR_PANE_ID" '.result.panes[] | select(.pane_id == $p) |
 draft_panes=$(jq -r --arg tab "$tab" \
   '.result.panes[] | select(.tab_id == $tab and ((.label // "") | startswith("✎ draft"))) | .pane_id' <<<"$panes_json")
 
+# The new pane starts scripts/launch.sh, which shows a loading screen and then
+# becomes the editor. A zsh pane's shell is pointed at scripts/zdotdir, whose
+# .zshenv hands over to the launcher before any prompt shows; other shells
+# get the launcher typed in.
+launcher="$root/scripts/launch.sh"
+env=(--env "DRAFT_FILE=$file" --env "DRAFT_AGENT_PANE=$HERDR_PANE_ID" --env "DRAFT_LAUNCHER=$launcher")
+zsh=0
+if [[ "$(basename "${SHELL:-}")" == zsh ]]; then
+  zsh=1
+  env+=(--env "ZDOTDIR=$root/scripts/zdotdir" --env "DRAFT_ZDOTDIR=${ZDOTDIR:-}")
+fi
+
 if [[ -z "$draft_panes" ]]; then
-  split_json=$(herdr pane split --pane "$HERDR_PANE_ID" --direction right --cwd "$PWD" --no-focus)
+  split_json=$(herdr pane split --pane "$HERDR_PANE_ID" --direction right --cwd "$PWD" --no-focus "${env[@]}")
 else
   target=$(herdr pane layout --pane "$HERDR_PANE_ID" |
     jq -r --arg ids "$draft_panes" \
       '($ids | split("\n")) as $d
        | [.result.layout.panes[] | select(.pane_id as $p | $d | index($p))]
        | max_by(.rect.height) | .pane_id')
-  split_json=$(herdr pane split --pane "$target" --direction down --cwd "$PWD" --no-focus)
+  split_json=$(herdr pane split --pane "$target" --direction down --cwd "$PWD" --no-focus "${env[@]}")
 fi
 
 pane=$(jq -r '.result.pane.pane_id' <<<"$split_json")
 herdr pane rename "$pane" "$label" >/dev/null
-# Only the client's own init file: no user config, shada, swap or log file.
-# exec replaces the pane's shell, so quitting the editor closes the pane.
-run="NVIM_LOG_FILE=/dev/null nvim --clean -n -i NONE -u $(printf '%q' "$root/nvim/init.lua")"
-herdr pane run "$pane" "exec env DRAFT_AGENT_PANE=$(printf '%q' "$HERDR_PANE_ID") $run $(printf '%q' "$file")" >/dev/null
+if ((!zsh)); then
+  herdr pane run "$pane" "exec bash $(printf '%q' "$launcher")" >/dev/null
+fi
+
+# Without a fresh enough Neovim the pane asks the user first; don't wait for it
+version="$(nvim --version 2>/dev/null | head -1 | sed -n 's/^NVIM v\([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
+if [[ -z "$version" ]] || { read -r major minor <<<"$version"; ((major == 0 && minor < 12)); }; then
+  echo "$pane"
+  echo "Neovim 0.12 or newer is missing: the pane offers to ask Claude to install it" >&2
+  exit 0
+fi
 
 for _ in $(seq 1 20); do
   if herdr pane process-info --pane "$pane" | jq -e '.result.process_info.foreground_processes[]? | select(.name == "nvim")' >/dev/null; then

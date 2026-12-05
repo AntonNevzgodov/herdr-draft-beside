@@ -10,22 +10,37 @@ M.buf = nil
 -- preview.sh keeps .<draft name>.preview while glow stands in for Claude's pane
 M.preview_on = false
 
-M.dests = {
-  slack = { 'SLACK', '#c49bd6' },
-  linear = { 'LINEAR COMMENT', '#8f9bf2' },
-  ['linear-doc'] = { 'LINEAR DOC', '#8f9bf2' },
-  email = { 'EMAIL', '#ef8a80' },
-  github = { 'GITHUB', '#8ec07c' },
-  commit = { 'COMMIT', '#e5c07b' },
-  prompt = { 'PROMPT', '#56b6c2' },
-  notion = { 'NOTION', '#e0e2ea' },
-  text = { 'TEXT', '#b0b4bc' },
-}
+-- The destinations, from assets/destinations.json (shared with the scripts):
+-- name -> { label, colour }, plus each one's icon and whether it is written
+-- in Markdown. M.load reads them once M.root is set.
+M.dests = {}
+local spec = {}
 
--- Destinations written in Markdown: Markdown highlighting and the preview
-local MARKDOWN = { linear = true, ['linear-doc'] = true, github = true, notion = true, prompt = true }
+function M.load()
+  local f = io.open(M.root .. '/assets/destinations.json')
+  if not f then
+    return
+  end
+  spec = vim.json.decode(f:read('*a'))
+  f:close()
+  M.dests = {}
+  for name, v in pairs(spec) do
+    M.dests[name] = { v.label, v.color }
+  end
+end
+
+-- Markdown destinations get Markdown highlighting and the preview
 function M.markdown(dest)
-  return MARKDOWN[dest or M.dest()] == true
+  local v = spec[dest or M.dest()]
+  return v ~= nil and v.markdown == true
+end
+
+-- The header icon's file name and kitty image id
+function M.icon(dest)
+  local v = spec[dest or M.dest()]
+  if v then
+    return v.icon, v.image_id
+  end
 end
 
 function M.valid()

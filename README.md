@@ -39,7 +39,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 ## Requirements
 
 - Claude Code running in a herdr pane (tested with herdr 0.9.5)
-- Neovim 0.12
+- Neovim 0.12 or newer (without it, a draft pane offers to have Claude install it)
 - `jq`
 - macOS for the email destination (`pbcopy`)
 - Optional: [glow](https://github.com/charmbracelet/glow) for the preview; a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick to build mascot frames

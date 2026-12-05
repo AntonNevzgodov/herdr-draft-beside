@@ -67,33 +67,22 @@ end
 -- assets/logos holds generic icons; a file with the same name in
 -- assets/logos/overrides (not part of the repo) takes its place, e.g. to use
 -- a service's own logo
-local logos = {
-  slack = { 'slack.png', 0x4c0001 },
-  linear = { 'linear.png', 0x4c0002 },
-  ['linear-doc'] = { 'linear.png', 0x4c0002 },
-  email = { 'gmail.png', 0x4c0003 },
-  text = { 'text.png', 0x4c0004 },
-  github = { 'github.png', 0x4c0005 },
-  commit = { 'commit.png', 0x4c0006 },
-  prompt = { 'prompt.png', 0x4c0007 },
-  notion = { 'notion.png', 0x4c0008 },
-}
 local logo_sent = false
 
 function M.send_logo()
-  local logo = logos[d.dest()]
-  if not logo then
+  local icon, id = d.icon()
+  if not icon then
     return
   end
   local dir = d.root .. '/assets/logos/'
-  local file = dir .. 'overrides/' .. logo[1]
+  local file = dir .. 'overrides/' .. icon
   if vim.fn.filereadable(file) == 0 then
-    file = dir .. logo[1]
+    file = dir .. icon
   end
   if vim.fn.filereadable(file) == 0 then
     return
   end
-  logo_sent = kitty.send_image(file, logo[2], 2)
+  logo_sent = kitty.send_image(file, id, 2)
   vim.cmd.redrawtabline()
 end
 
@@ -178,9 +167,9 @@ function M.setup(buf)
   vim.api.nvim_set_hl(0, 'Visual', { bg = '#2f4a63' })
   -- Header and status line are transparent
   vim.cmd('hi DraftBesideHead cterm=bold gui=bold guifg=' .. color .. ' guibg=NONE')
-  local logo = logos[dest]
-  if logo then
-    vim.cmd(('hi DraftBesideLogo cterm=NONE gui=NONE guifg=#%06x guibg=NONE'):format(logo[2]))
+  local _, id = d.icon(dest)
+  if id then
+    vim.cmd(('hi DraftBesideLogo cterm=NONE gui=NONE guifg=#%06x guibg=NONE'):format(id))
   end
   vim.cmd([=[
     hi DraftBesideHeadText cterm=NONE gui=NONE guifg=#e0e2ea guibg=NONE
