@@ -72,7 +72,7 @@ They arrive as user prompts in this exact shape:
 
 Every handled message ends with a reply of one to three short lines: "Looks good", what was fixed, or for a non-trivial change (restructuring, tone, cuts, a judgement call) what changed and why. Never repeat draft text; the user sees every edit live.
 
-Write the reply to `<scratchpad>/.<name>.reply` (overwrite, plain text) after the last Edit of the draft, so vim shows it once the edits have landed, and give the same text as the chat reply.
+Write the reply to `<scratchpad>/.<name>.reply` (overwrite, plain text) after the last Edit of the draft, so vim shows it once the edits have landed, and give the same text as the chat reply. When the skill runs as a plugin, a Stop hook sends Claude back once if a `[draft]` request ended without its reply file.
 
 Which drafts get a reply file:
 - A `[draft]` message from vim: the draft it names. If handling it also changed other drafts, each of those gets its own reply about its own changes, never a copy of another draft's reply.

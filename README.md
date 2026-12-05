@@ -17,7 +17,8 @@ A draft is a chat message, a Linear comment or doc, or an email. The destination
 
 - The file on disk is the only shared state. vim reloads Claude's edits within 300 ms and autosaves yours silently; `:w` is the explicit "look at this" signal.
 - Requests from vim reach Claude as ordinary prompts through `herdr agent prompt`, in a fixed `[draft] …` format the skill teaches Claude to handle.
-- Claude answers each request in one to three lines, written to a reply file that vim shows in a box. While Claude works, the same box shows its live status.
+- Claude answers each request in one to three lines, written to a reply file that vim shows in a box. A plugin Stop hook sends Claude back if it finishes a request without writing that reply.
+- While Claude works on a request, the same box shows "✻ Working… (12s)". The status comes from herdr's pushed agent events; Claude's screen is never read.
 
 ## In the editor
 
@@ -49,7 +50,7 @@ As a Claude Code plugin:
 /plugin install draft-beside@herdr-draft-beside
 ```
 
-Or as a plain skill: copy or symlink `skills/draft-beside` to `~/.claude/skills/draft-beside`.
+Or as a plain skill: copy or symlink `skills/draft-beside` to `~/.claude/skills/draft-beside`. A plain skill has no hooks, so nothing checks that each request gets its reply.
 
 ## Use
 
