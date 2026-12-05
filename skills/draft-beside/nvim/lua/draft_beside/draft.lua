@@ -1,0 +1,54 @@
+-- Shared state of the draft being edited: its buffer, file names and destination
+local M = {}
+
+-- Skill root (set by init.lua) and Claude's pane, set by open-draft.sh
+M.root = ''
+M.agent = vim.env.DRAFT_AGENT_PANE or ''
+-- The draft's buffer; floats have their own scratch buffers, so everything
+-- that reads or writes the draft goes through this one
+M.buf = nil
+-- preview.sh keeps .<draft name>.preview while glow stands in for Claude's pane
+M.preview_on = false
+
+M.dests = {
+  slack = { 'SLACK', '#c49bd6' },
+  linear = { 'LINEAR COMMENT', '#8f9bf2' },
+  ['linear-doc'] = { 'LINEAR DOC', '#8f9bf2' },
+  email = { 'EMAIL', '#ef8a80' },
+}
+
+function M.valid()
+  return M.buf ~= nil and vim.api.nvim_buf_is_valid(M.buf)
+end
+
+function M.path()
+  return M.valid() and vim.api.nvim_buf_get_name(M.buf) or vim.fn.expand('%:p')
+end
+
+function M.name()
+  return vim.fn.fnamemodify(M.path(), ':t:r')
+end
+
+function M.dest()
+  return M.name():match('^%S+') or ''
+end
+
+-- .<draft name>.<ext> next to the draft (reply, preview)
+function M.side_file(ext)
+  return vim.fn.fnamemodify(M.path(), ':h') .. '/.' .. M.name() .. '.' .. ext
+end
+
+function M.script(name)
+  return M.root .. '/scripts/' .. name
+end
+
+-- Windows showing the draft (normally one)
+function M.wins()
+  return M.valid() and vim.fn.win_findbuf(M.buf) or {}
+end
+
+function M.warn(msg)
+  vim.api.nvim_echo({ { msg, 'WarningMsg' } }, false, {})
+end
+
+return M

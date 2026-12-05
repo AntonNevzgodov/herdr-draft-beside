@@ -1,15 +1,15 @@
 ---
 name: draft-beside
-description: Live co-editing of a draft with the user in a vim pane beside Claude inside herdr, for any destination (chat message, Linear comment or doc, email); the user talks to Claude from vim. Use when the user says "draft beside", "draft together", asks to draft a message, comment, doc or email together in a shared editor, or invokes /draft-beside.
+description: Live co-editing of a draft with the user in an editor pane beside Claude inside herdr, for any destination (chat message, Linear comment or doc, email); the user talks to Claude from the editor. Use when the user says "draft beside", "draft together", asks to draft a message, comment, doc or email together in a shared editor, or invokes /draft-beside.
 ---
 
 # Draft beside
 
-The user and Claude edit the same file at once: the user in vim in a herdr pane, Claude with Read/Edit/Write. `vim/collab.vim` reloads Claude's edits every 300ms, autosaves the user's edits silently, and sends the user's requests to this Claude pane as ordinary prompts via `herdr agent prompt`. Claude's short replies go to a reply file that vim shows as a popup.
+The user and Claude edit the same file at once: the user in a modeless Neovim editor in a herdr pane (`nvim/init.lua`; the vim client `vim/collab.vim` with `DRAFT_EDITOR=vim`), Claude with Read/Edit/Write. The editor reloads Claude's edits within ~300ms, autosaves the user's edits silently, and sends the user's requests to this Claude pane as ordinary prompts via `herdr agent prompt`. Claude's short replies go to a reply file that the editor shows in its Claude box.
 
 ## Requirements
 
-- Run `test "${HERDR_ENV:-}" = 1`. If it fails, Claude is not inside herdr: create the file anyway and tell the user to open it with `vim -Nu "${CLAUDE_SKILL_DIR}/vim/collab.vim" '<file>'` (requests from vim will not reach Claude; they say "edited" in chat instead).
+- Run `test "${HERDR_ENV:-}" = 1`. If it fails, Claude is not inside herdr: create the file anyway and tell the user to open it with `nvim --clean -n -i NONE -u "${CLAUDE_SKILL_DIR}/nvim/init.lua" '<file>'` (requests from the editor will not reach Claude; they say "edited" in chat instead).
 - Load the `herdr` skill rules for any pane work beyond what the script does.
 
 ## Destinations
@@ -43,20 +43,20 @@ If the destination or the target (channel, person, issue, doc title) is still un
 ## Opening a draft
 
 1. Write the initial content (or an empty file) to `<scratchpad>/<file name>`.
-2. Run `"${CLAUDE_SKILL_DIR}/scripts/open-draft.sh" "<full path>"`. It prints the new pane ID, refuses names without a known destination prefix, labels the pane `✎ draft` (vim shows the full name in a coloured header), and links vim to this Claude pane. The first draft splits the Claude pane right; further drafts stack down the right column. Focus stays on the Claude pane.
+2. Run `"${CLAUDE_SKILL_DIR}/scripts/open-draft.sh" "<full path>"`. It prints the new pane ID, refuses names without a known destination prefix, labels the pane `✎ draft` (the editor shows the full name in a coloured header), and links the editor to this Claude pane. It opens Neovim when installed, vim otherwise; `DRAFT_EDITOR=vim` or `nvim` picks one. The first draft splits the Claude pane right; further drafts stack down the right column. Focus stays on the Claude pane.
 3. When more than one draft is open, tell the user which pane holds which.
-4. The first time in a session, tell the user the keys in one line: select + `Enter` = ask about it, `Enter` = note on the whole draft, `Tab` = last reply, `:w` = look at my edits, `u` undoes Claude's edit, and for Linear drafts `Ctrl-P` = preview.
+4. The first time in a session, tell the user the keys in one line: `Option+Enter` = ask about the selection (a note on the whole draft with nothing selected), `Option+R` = last reply, `Ctrl+S`/`Cmd+S` = look at my edits, `Ctrl+Z`/`Cmd+Z` also undoes Claude's edits, and for Linear drafts `Ctrl+P` = preview. Everything else types like any editor. (In the vim client: select + `Enter` = ask, `Enter` = note, `Tab` = reply, `:w` = look, `u` = undo.)
 
 ## Preview (Linear drafts)
 
-`Ctrl-P` in vim runs `scripts/preview.sh`: a glow pane takes the Claude pane's place and the Claude pane moves to a side tab labelled `⏸ claude (preview)`. Claude keeps running there, so requests from vim and replies (vim popups) work as usual, and glow reloads on every save. `Ctrl-P` again, or `q`/`Ctrl-C` in glow, moves Claude back to the same spot. While `.<name>.preview` exists next to a draft the preview is on: don't open new drafts then (they would land in the side tab); finish or ask the user to leave preview first. If the glow pane is closed some other way, Claude stays in the side tab; move it back with `herdr pane move <claude-pane> --tab <original tab> --split right --target-pane <a pane there>` or tell the user to drag it back.
+`Ctrl+P` in the editor runs `scripts/preview.sh`: a glow pane takes the Claude pane's place and the Claude pane moves to a side tab labelled `⏸ claude (preview)`. Claude keeps running there, so requests from the editor and replies (its Claude box) work as usual, and glow reloads on every save. `Ctrl+P` again, or `q`/`Ctrl-C` in glow, moves Claude back to the same spot. While `.<name>.preview` exists next to a draft the preview is on: don't open new drafts then (they would land in the side tab); finish or ask the user to leave preview first. If the glow pane is closed some other way, Claude stays in the side tab; move it back with `herdr pane move <claude-pane> --tab <original tab> --split right --target-pane <a pane there>` or tell the user to drag it back.
 
-## Messages from vim
+## Messages from the editor
 
 They arrive as user prompts in this exact shape:
 
 - `[draft] saved "<name>"`: the user saved and wants Claude to look.
-- `[draft] ask "<name>" lines A-B («quoted start of the selection»): <request>`: act on that passage. Line numbers can shift if the user kept typing; locate it by the quoted text.
+- `[draft] ask "<name>" <where> («<quote>»): <request>`: act on that passage. `<where>` is `line L:C1-C2` (part of one line), `lines L1:C1-L2:C2` (across lines; columns count characters, ends inclusive) or `lines A-B` (whole lines). `<quote>` is the selected text (whole lines for `lines A-B`), each line trimmed, joined with ` ⏎ `, cut at 160 characters. Positions can shift if the user kept typing; locate the passage by the quote, and treat exactly the quoted text as what the request is about.
 - `[draft] note "<name>": <request>`: a request about the whole draft.
 
 `<name>` is the file name without `.md`; the file is `<scratchpad>/<name>.md`. The user can also say "edited", "look", or similar in chat; handle it like a save.
@@ -72,17 +72,17 @@ They arrive as user prompts in this exact shape:
 
 Every handled message ends with a reply of one to three short lines: "Looks good", what was fixed, or for a non-trivial change (restructuring, tone, cuts, a judgement call) what changed and why. Never repeat draft text; the user sees every edit live.
 
-Write the reply to `<scratchpad>/.<name>.reply` (overwrite, plain text) after the last Edit of the draft, so vim shows it once the edits have landed, and give the same text as the chat reply. When the skill runs as a plugin, a Stop hook sends Claude back once if a `[draft]` request ended without its reply file.
+Write the reply to `<scratchpad>/.<name>.reply` (overwrite, plain text) after the last Edit of the draft, so the editor shows it once the edits have landed, and give the same text as the chat reply. When the skill runs as a plugin, a Stop hook sends Claude back once if a `[draft]` request ended without its reply file.
 
 Which drafts get a reply file:
-- A `[draft]` message from vim: the draft it names. If handling it also changed other drafts, each of those gets its own reply about its own changes, never a copy of another draft's reply.
-- A request typed in the Claude pane: no reply files; answer in chat only. The user is looking at the Claude pane, and vim only shows Claude's working state for requests it sent itself.
+- A `[draft]` message from the editor: the draft it names. If handling it also changed other drafts, each of those gets its own reply about its own changes, never a copy of another draft's reply.
+- A request typed in the Claude pane: no reply files; answer in chat only. The user is looking at the Claude pane, and the editor only shows Claude's working state for requests it sent itself.
 
 ## Editing protocol
 
 - Read the draft immediately before every Edit; the user may have changed it. On-disk content is the truth; never revert the user's changes.
 - Prefer small Edits over full rewrites so the user's cursor context survives the reload.
-- If an Edit fails because the file changed after the Read (vim autosaved), Read again and redo the edit against the new content.
+- If an Edit fails because the file changed after the Read (the editor autosaved), Read again and redo the edit against the new content.
 - Format for the draft's destination (table above).
 
 ## Finishing
@@ -105,5 +105,5 @@ Details per destination:
 ## Cleanup
 
 - When the user says the draft went out ("Sent", "Posted", or after Claude published it), clean up without asking: close its pane with `herdr pane close <pane-id>`, delete the draft file and its `.reply` file, and confirm in one line. If several drafts are open and it is unclear which one, ask. "Sent both" cleans up each.
-- If the user says a draft is done or abandoned without it going out, close its pane but keep the file unless they ask to delete it. Vim autosaves, so the file survives the close.
+- If the user says a draft is done or abandoned without it going out, close its pane but keep the file unless they ask to delete it. The editor autosaves, so the file survives the close.
 - Never close panes this skill did not create, and never split the Claude pane downward or a second time.

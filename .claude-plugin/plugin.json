@@ -1,6 +1,6 @@
 {
   "name": "draft-beside",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Co-write a draft live with Claude Code: you in vim in a herdr pane, Claude editing the same file beside you.",
   "author": {
     "name": "Anton Nevzgodov",

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Runs the Neovim client's interaction tests headless: the modeless editing
+# layer on its own (nvim/lua/modeless only), then the draft client
+# (nvim/init.lua) on top of it.
+# Usage: tests/nvim/run.sh   (exit status non-zero on any failure)
+set -uo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+nvim_dir="$(cd "$here/../../skills/draft-beside/nvim" && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+# No user config, shada, swap, log or state outside the temp dir
+export NVIM_LOG_FILE=/dev/null XDG_STATE_HOME="$tmp/state" XDG_DATA_HOME="$tmp/data" \
+  XDG_CACHE_HOME="$tmp/cache" XDG_CONFIG_HOME="$tmp/config" TEST_TMP="$tmp"
+unset HERDR_PANE_ID DRAFT_AGENT_PANE
+
+status=0
+# suite <name> <nvim args…>: Neovim's own output goes to a log, shown only
+# when the suite didn't finish
+suite() {
+  local name=$1
+  shift
+  export TEST_RESULTS="$tmp/$name.results"
+  : >"$TEST_RESULTS"
+  nvim --headless --clean -n -i NONE "$@" >"$tmp/$name.log" 2>&1
+  local code=$?
+  cat "$TEST_RESULTS"
+  if ((code != 0)); then
+    status=1
+    if ! grep -q ' passed, ' "$TEST_RESULTS"; then
+      echo "Neovim exited with $code:"
+      cat "$tmp/$name.log"
+    fi
+  fi
+  echo
+}
+
+suite modeless -u NONE --cmd "set rtp^=$(printf '%q' "$nvim_dir")" -c "luafile $here/modeless_spec.lua"
+suite draft -u "$nvim_dir/init.lua" -c "luafile $here/draft_spec.lua"
+
+if ((status == 0)); then echo "all tests passed"; else echo "TESTS FAILED"; fi
+exit $status

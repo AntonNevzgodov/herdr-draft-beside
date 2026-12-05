@@ -1,0 +1,233 @@
+-- Header, status line, highlighting, spacer line and the Ghostty palette
+local d = require('draft_beside.draft')
+local kitty = require('draft_beside.kitty')
+
+local M = {}
+
+-- ── Ghostty palette ────────────────────────────────────────────────────────
+-- Hex colour for an xterm-256 index (16 base colours, 6x6x6 cube, grey ramp).
+-- The base colours come from Ghostty's current theme, so 24-bit mode keeps the
+-- terminal's look; xterm defaults when Ghostty isn't available.
+local base16 = { '#000000', '#cd0000', '#00cd00', '#cdcd00', '#0000ee', '#cd00cd', '#00cdcd', '#e5e5e5',
+  '#7f7f7f', '#ff0000', '#00ff00', '#ffff00', '#5c5cff', '#ff00ff', '#00ffff', '#ffffff' }
+
+local function load_palette()
+  local ghostty = vim.fn.exepath('ghostty')
+  if ghostty == '' and (vim.env.GHOSTTY_RESOURCES_DIR or '') ~= '' then
+    ghostty = vim.fn.fnamemodify(vim.env.GHOSTTY_RESOURCES_DIR, ':h:h') .. '/MacOS/ghostty'
+  end
+  if vim.fn.executable(ghostty) == 0 then
+    return
+  end
+  local ok, res = pcall(function()
+    return vim.system({ ghostty, '+show-config' }, { text = true }):wait(2000)
+  end)
+  if not ok or res.code ~= 0 then
+    return
+  end
+  for line in (res.stdout or ''):gmatch('[^\n]+') do
+    local n, hex = line:match('^palette = (%d+)=(#%x%x%x%x%x%x)')
+    if n and tonumber(n) < 16 then
+      base16[tonumber(n) + 1] = hex
+    end
+  end
+end
+load_palette()
+
+local function idx2hex(n)
+  if n < 16 then
+    return base16[n + 1]
+  elseif n < 232 then
+    local lv = { 0, 95, 135, 175, 215, 255 }
+    local i = n - 16
+    return ('#%02x%02x%02x'):format(lv[math.floor(i / 36) + 1], lv[math.floor(i / 6) % 6 + 1], lv[i % 6 + 1])
+  end
+  local g = 8 + 10 * (n - 232)
+  return ('#%02x%02x%02x'):format(g, g, g)
+end
+
+-- In 24-bit mode Neovim draws highlight groups with their gui colours, which
+-- differ from the terminal theme the cterm ones pick up. Copy each group's cterm
+-- colours and attributes into its gui ones so the drafts keep their look.
+local function cterm_to_gui()
+  for name, h in pairs(vim.api.nvim_get_hl(0, {})) do
+    if not h.link and (h.ctermfg or h.ctermbg or h.cterm) then
+      local new = { ctermfg = h.ctermfg, ctermbg = h.ctermbg, cterm = h.cterm }
+      new.fg = h.ctermfg and idx2hex(h.ctermfg) or nil
+      new.bg = h.ctermbg and idx2hex(h.ctermbg) or nil
+      for attr, on in pairs(h.cterm or {}) do
+        new[attr] = on
+      end
+      vim.api.nvim_set_hl(0, name, new)
+    end
+  end
+end
+
+-- ── destination logo in the header ─────────────────────────────────────────
+local logos = {
+  slack = { 'slack.png', 0x4c0001 },
+  linear = { 'linear.png', 0x4c0002 },
+  ['linear-doc'] = { 'linear.png', 0x4c0002 },
+  email = { 'gmail.png', 0x4c0003 },
+}
+local logo_sent = false
+
+function M.send_logo()
+  local logo = logos[d.dest()]
+  if not logo then
+    return
+  end
+  local file = d.root .. '/assets/logos/' .. logo[1]
+  if vim.fn.filereadable(file) == 0 then
+    return
+  end
+  logo_sent = kitty.send_image(file, logo[2], 2)
+  vim.cmd.redrawtabline()
+end
+
+-- ── spacer: a blank virtual line above line 1 separates header and text ────
+-- Virtual lines above the first line only show while the window's 'topfill'
+-- counts them, so the windows showing line 1 get it set back to 1.
+local spacer_ns = vim.api.nvim_create_namespace('draft_beside_spacer')
+
+function M.spacer()
+  if not d.valid() then
+    return
+  end
+  local marks = vim.api.nvim_buf_get_extmarks(d.buf, spacer_ns, 0, -1, {})
+  local ok = #marks == 1 and marks[1][2] == 0
+  if not ok then
+    vim.api.nvim_buf_clear_namespace(d.buf, spacer_ns, 0, -1)
+    vim.api.nvim_buf_set_extmark(d.buf, spacer_ns, 0, 0, {
+      virt_lines = { { { ' ', 'DraftBesideBorder' } } }, virt_lines_above = true, right_gravity = false,
+    })
+  end
+end
+
+-- Shows the spacer in windows scrolled to the top
+function M.show_spacer(only_cursor_on_first)
+  for _, win in ipairs(d.wins()) do
+    vim.api.nvim_win_call(win, function()
+      local v = vim.fn.winsaveview()
+      if v.topline == 1 and v.topfill == 0 and (not only_cursor_on_first or v.lnum == 1) then
+        vim.fn.winrestview({ topfill = 1 })
+      end
+    end)
+  end
+end
+
+-- ── buffer look: syntax and highlight groups ───────────────────────────────
+function M.setup(buf)
+  d.buf = buf
+  local dest = d.dest()
+  local color = (d.dests[dest] or { '', '#b0b4bc' })[2]
+  -- Line numbers only for docs; messages, comments and emails read as prose
+  for _, win in ipairs(d.wins()) do
+    vim.wo[win].number = dest == 'linear-doc'
+  end
+  vim.api.nvim_buf_call(buf, function()
+    -- Vim's regex Markdown syntax, as in the vim client, rather than treesitter
+    pcall(vim.treesitter.stop, buf)
+    if dest:match('^linear') then
+      if vim.bo.filetype ~= 'markdown' then
+        vim.bo.filetype = 'markdown'
+        pcall(vim.treesitter.stop, buf)
+      end
+      vim.bo.syntax = 'markdown'
+    else
+      vim.cmd('syntax clear')
+    end
+    vim.cmd([=[
+      syntax match DraftBesideUrl #https\?://\S\+#
+      syntax match DraftBesideMention /\(^\|[[:space:](]\)\zs@[[:alnum:]._-]\+/
+    ]=])
+    if dest == 'slack' then
+      vim.cmd([=[
+        syntax match DraftBesideSlackBold /\*[^* \t]\([^*]*[^* \t]\)\?\*/
+        syntax match DraftBesideSlackItalic /\(^\|\s\)\zs_[^_]\+_\ze\($\|\s\|[[:punct:]]\)/
+        syntax match DraftBesideSlackStrike /\~[^~ ]\([^~]*[^~ ]\)\?\~/
+        syntax match DraftBesideSlackCode /`[^`]\+`/
+        syntax region DraftBesideSlackPre start=/```/ end=/```/
+        syntax match DraftBesideSlackEmoji /:[a-z0-9_+-]\+:/
+        syntax match DraftBesideSlackQuote /^>.*/
+      ]=])
+    elseif dest == 'email' then
+      vim.cmd([=[syntax match DraftBesideEmailHeader /\%<6l^\(To\|Cc\|Bcc\|Subject\):.*/]=])
+    end
+    vim.cmd([=[syntax match DraftBesideNote #^\s*//.*#]=])
+  end)
+  cterm_to_gui()
+  -- Selections: a dim blue background, the text keeps its own colours
+  vim.api.nvim_set_hl(0, 'Visual', { bg = '#2f4a63' })
+  -- Header and status line are transparent
+  vim.cmd('hi DraftBesideHead cterm=bold gui=bold guifg=' .. color .. ' guibg=NONE')
+  local logo = logos[dest]
+  if logo then
+    vim.cmd(('hi DraftBesideLogo cterm=NONE gui=NONE guifg=#%06x guibg=NONE'):format(logo[2]))
+  end
+  vim.cmd([=[
+    hi DraftBesideHeadText cterm=NONE gui=NONE guifg=#e0e2ea guibg=NONE
+    hi DraftBesideHeadDim cterm=NONE gui=NONE guifg=#7a7f8a guibg=NONE
+    hi DraftBesideBorder cterm=NONE gui=NONE guifg=#3b3f4a guibg=NONE
+    hi StatusLine cterm=NONE gui=NONE guifg=#3b3f4a guibg=NONE
+    hi StatusLineNC cterm=NONE gui=NONE guifg=#3b3f4a guibg=NONE
+    hi DraftBesideStatusText cterm=NONE gui=NONE guifg=#7a7f8a guibg=NONE
+    hi TabLineFill cterm=NONE gui=NONE guibg=NONE
+    hi FoldColumn guibg=NONE
+    hi DraftBesideSlackBold cterm=bold gui=bold
+    hi DraftBesideSlackItalic cterm=italic gui=italic
+    hi DraftBesideSlackStrike cterm=strikethrough gui=strikethrough
+    hi DraftBesideSlackCode guifg=#d7af87
+    hi link DraftBesideSlackPre DraftBesideSlackCode
+    hi DraftBesideSlackEmoji guifg=#767676
+    hi DraftBesideSlackQuote guifg=#8a8a8a cterm=italic gui=italic
+    hi DraftBesideEmailHeader guifg=#8a8a8a
+    hi DraftBesideUrl guifg=#87afd7 cterm=underline gui=underline
+    hi DraftBesideMention guifg=#87d7ff cterm=bold gui=bold
+    hi DraftBesideNote guifg=#1c1c1c guibg=#ffd787 cterm=bold gui=bold
+    hi DraftBesideBox cterm=NONE gui=NONE guifg=#d77757 guibg=NONE
+    hi DraftBesideBoxText cterm=NONE gui=NONE guifg=#eb9f7f guibg=NONE
+  ]=])
+  M.spacer()
+  M.show_spacer(false)
+end
+
+-- ── header (tabline) and status line ───────────────────────────────────────
+local function esc(s)
+  return (s:gsub('%%', '%%%%'))
+end
+
+function M.header()
+  local dest = d.dest()
+  local rest = d.name():sub(#dest + 2)
+  local target = vim.trim(rest:match('^[^(]*') or '')
+  local gist = rest:match('%((.*)%)') or ''
+  local label = (d.dests[dest] or { dest:upper() })[1]
+  local icon = logo_sent and ('%#DraftBesideLogo#' .. kitty.cells(2) .. '%#DraftBesideHead# ') or '✎ '
+  local dot = '%#DraftBesideHeadDim# · '
+  local parts = {}
+  for _, p in ipairs({ target, gist }) do
+    if p ~= '' then
+      parts[#parts + 1] = esc(p)
+    end
+  end
+  local text = #parts == 2 and ('%#DraftBesideHeadText#' .. parts[1] .. dot .. parts[2])
+    or ('%#DraftBesideHeadText#' .. table.concat(parts, ' '))
+  return '%#DraftBesideHead# ' .. icon .. label .. (#parts == 0 and '' or dot .. text)
+    .. '%<%=%#DraftBesideHead#' .. (d.preview_on and '◉ preview ' or '')
+end
+
+function M.status()
+  local chars = 0
+  if d.valid() then
+    chars = vim.fn.strchars(table.concat(vim.api.nvim_buf_get_lines(d.buf, 0, -1, false), '\n'))
+  end
+  local keys = '⌥⏎ claude  ⌥R reply  ' .. (d.dest():match('^linear') and '^P preview  ' or '') .. '^S look '
+  local width = vim.api.nvim_win_get_width(vim.g.statusline_winid or 0)
+  local hints = width >= 60 and keys or ''
+  -- The fill between the parts is the 'stl' fillchar, so the line reads as a border
+  return '─%#DraftBesideStatusText# ' .. chars .. ' chars %#StatusLine#%='
+    .. (hints ~= '' and ('%#DraftBesideStatusText# ' .. hints .. '%#StatusLine#─') or '')
+end
+
+return M

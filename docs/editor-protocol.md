@@ -1,6 +1,6 @@
 # Editor protocol
 
-What an editor needs to do to be the user's side of a draft. `skills/draft-beside/vim/collab.vim` is the reference client; another editor can replace it by doing the same things. The editor never talks to herdr or Claude directly: it starts processes and reads files.
+What an editor needs to do to be the user's side of a draft. `skills/draft-beside/nvim` (Neovim) is the reference client and `skills/draft-beside/vim/collab.vim` an older one; another editor can replace them by doing the same things. The editor never talks to herdr or Claude directly: it starts processes and reads files.
 
 ## Start-up
 
@@ -17,7 +17,7 @@ The file on disk is the only shared state. Claude edits it with its own file too
 
 - **Reload** Claude's changes within about 300 ms, keeping the cursor and scroll, and make each reload one undo step.
 - **Autosave** the user's changes silently (on leaving insert mode, after typing pauses, on focus loss). Autosaves send nothing.
-- **Explicit save** (`:w` or the editor's save key) sends a `saved` message.
+- **Explicit save** (the editor's save key, e.g. Ctrl+S) sends a `saved` message.
 
 ## Messages to Claude
 
@@ -26,11 +26,12 @@ Send each with `scripts/bridge.sh send "$DRAFT_AGENT_PANE" "<message>"`. Claude 
 | Trigger | Message |
 |---|---|
 | Explicit save | `[draft] saved "<name>"` |
-| Selection + ask key | `[draft] ask "<name>" lines A-B («<quote>»): <request>` |
+| Selection + ask key | `[draft] ask "<name>" <where> («<quote>»): <request>` |
 | Ask key, no selection | `[draft] note "<name>": <request>` |
 
 - `<name>` is the file name without `.md`.
-- `<quote>` is the selected lines, each trimmed and joined with ` ⏎ `, cut to 160 characters with a trailing `…`. Claude finds the passage by the quote, since line numbers can shift.
+- `<where>` is the selection's place: `line L:C1-C2` within one line, `lines L1:C1-L2:C2` across lines (columns count characters, from 1, ends inclusive). A client that only selects whole lines may send `lines A-B`.
+- `<quote>` is the selected text (whole lines for `lines A-B`), each line trimmed and joined with ` ⏎ `, cut to 160 characters with a trailing `…`. Claude finds the passage by the quote, since positions can shift.
 - Autosave before sending an ask or note, so Claude reads what the user sees.
 
 `bridge.sh send` exit codes:

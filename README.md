@@ -1,6 +1,6 @@
 # herdr-draft-beside
 
-Co-write a draft live with [Claude Code](https://code.claude.com). You edit in vim in a [herdr](https://herdr.dev) pane; Claude edits the same file from its pane beside you. You talk to Claude without leaving the editor: select a passage and ask about it, leave a note on the whole draft, or save to have Claude look at your edits. Claude's edits appear in your buffer as they land, and `u` undoes any of them.
+Co-write a draft live with [Claude Code](https://code.claude.com). You edit in a [herdr](https://herdr.dev) pane, in a modeless Neovim editor with the keys you know from any macOS editor; Claude edits the same file from its pane beside you. You talk to Claude without leaving the editor: select a passage and ask about it, leave a note on the whole draft, or save to have Claude look at your edits. Claude's edits appear in your text as they land, and Ctrl+Z / Cmd+Z undoes any of them.
 
 A draft is a chat message, a Linear comment or doc, or an email. The destination sets the formatting and what "finish" means: a saved Slack draft, a Linear comment or document (posted only after you confirm), or the email body on your clipboard. Nothing is sent without you.
 
@@ -9,35 +9,37 @@ A draft is a chat message, a Linear comment or doc, or an email. The destination
 ```
              draft file (.md) ◄── both sides read and write ──►
  ┌──────────┐                                            ┌──────────┐
- │ vim pane │ ── bridge.sh send "[draft] …" ───────────► │  Claude  │
+ │  editor  │ ── bridge.sh send "[draft] …" ───────────► │  Claude  │
  │          │ ◄── .<name>.reply (short reply popup) ──── │   pane   │
  │          │ ◄── bridge.sh watch (status, working box)  │          │
  └──────────┘                                            └──────────┘
 ```
 
-- The file on disk is the only shared state. vim reloads Claude's edits within 300 ms and autosaves yours silently; `:w` is the explicit "look at this" signal.
-- Requests from vim reach Claude as ordinary prompts, in a fixed `[draft] …` format the skill teaches Claude to handle. `scripts/bridge.sh` is the editor's only link to Claude's pane: `send` checks Claude is ready and sends the prompt through herdr, `watch` streams Claude's status.
-- Claude answers each request in one to three lines, written to a reply file that vim shows in a box. A plugin Stop hook sends Claude back if it finishes a request without writing that reply.
+- The file on disk is the only shared state. The editor reloads Claude's edits within 300 ms and autosaves yours silently; Ctrl+S / Cmd+S is the explicit "look at this" signal.
+- Requests from the editor reach Claude as ordinary prompts, in a fixed `[draft] …` format the skill teaches Claude to handle. `scripts/bridge.sh` is the editor's only link to Claude's pane: `send` checks Claude is ready and sends the prompt through herdr, `watch` streams Claude's status.
+- Claude answers each request in one to three lines, written to a reply file that the editor shows in a box. A plugin Stop hook sends Claude back if it finishes a request without writing that reply.
 - While Claude works on a request, the same box shows "✻ Working… (12s)". The status comes from herdr's agent status; Claude's screen is never read.
 
-The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.md), so another editor can stand in for vim.
+The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.md). The Neovim client (`skills/draft-beside/nvim`) is built from two layers: a standalone modeless editing layer (`lua/modeless`, one key table for typing and selecting) and the draft and Claude flow on top (`lua/draft_beside`). The original vim client (`skills/draft-beside/vim/collab.vim`) still works with `DRAFT_EDITOR=vim`.
 
 ## In the editor
 
+The editor is modeless: you're always typing, and the usual macOS keys work (Shift+arrows select, Option+arrows move by word, Cmd+arrows to the line start/end, Option/Cmd+Backspace, Cmd+C/X/V, Cmd+Z / Cmd+Shift+Z). Typing over a selection replaces it.
+
 | Key | Does |
 |---|---|
-| select + `Enter` | Ask Claude about the selected lines |
-| `Enter` | Note on the whole draft |
-| `:w` | Ask Claude to look at your edits |
-| `// …` line | Note to Claude, picked up on the next `:w` and then removed |
-| `Tab` | Show Claude's last reply again |
-| `u` | Undo Claude's last edit |
-| `Ctrl-P` | Rendered Markdown preview (Linear drafts) |
+| `Option+Enter` | Ask Claude about the selection; with nothing selected, a note on the whole draft |
+| `Option+R` | Show Claude's last reply again |
+| `Ctrl+S` / `Cmd+S` | Ask Claude to look at your edits |
+| `// …` line | Note to Claude, picked up on the next save and then removed |
+| `Ctrl+Z` / `Cmd+Z` | Undo, including Claude's edits |
+| `Ctrl+P` | Rendered Markdown preview (Linear drafts) |
+| `Ctrl+Q` | Close the draft (saves first) |
 
 ## Requirements
 
 - Claude Code running in a herdr pane (tested with herdr 0.9.5)
-- Vim 9.1 with `+popupwin` and `+textprop`
+- Neovim 0.12 (or Vim 9.1 with `+popupwin` and `+textprop` for the vim client)
 - `jq`
 - macOS for the email destination (`pbcopy`)
 - Optional: [glow](https://github.com/charmbracelet/glow) for the preview; a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick to build mascot frames
@@ -56,11 +58,21 @@ Or as a plain skill: copy or symlink `skills/draft-beside` to `~/.claude/skills/
 
 ## Use
 
-Ask Claude to draft something together, for example "let's draft a reply in #general beside me", or run `/draft-beside:draft-beside` (`/draft-beside` when installed as a plain skill). Claude creates the draft, opens it in a vim pane to its right, and you both start editing.
+Ask Claude to draft something together, for example "let's draft a reply in #general beside me", or run `/draft-beside:draft-beside` (`/draft-beside` when installed as a plain skill). Claude creates the draft, opens it in an editor pane to its right, and you both start editing.
 
 ## Mascot
 
-vim can show a small animated mascot on Claude's box. No images ship with this repo; see [skills/draft-beside/assets/mascot/README.md](skills/draft-beside/assets/mascot/README.md) to add your own.
+The editor can show a small animated mascot on Claude's box. No images ship with this repo; see [skills/draft-beside/assets/mascot/README.md](skills/draft-beside/assets/mascot/README.md) to add your own.
+
+## Tests
+
+The Neovim client (`skills/draft-beside/nvim`) has headless interaction tests: they type real keys into Neovim and check the text, cursor, selection, mode, clipboard, Claude boxes and the messages sent to Claude (recorded; nothing reaches a Claude pane).
+
+```
+tests/nvim/run.sh
+```
+
+`tests/nvim/modeless_spec.lua` covers the modeless editing layer on its own; `tests/nvim/draft_spec.lua` covers the draft client on top of it. The script prints a PASS/FAIL line per test and exits non-zero on any failure. It needs Neovim 0.12 or later on `PATH` and leaves no Neovim state behind.
 
 ## License
 
