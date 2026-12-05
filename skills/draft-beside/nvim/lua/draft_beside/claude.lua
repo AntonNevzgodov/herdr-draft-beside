@@ -305,8 +305,8 @@ end
 
 -- ── preview ────────────────────────────────────────────────────────────────
 function M.toggle_preview()
-  if not d.dest():match('^linear') then
-    d.warn('Preview is for Markdown drafts (linear, linear-doc)')
+  if not d.markdown() then
+    d.warn('Preview is for Markdown drafts')
     return
   end
   local self = vim.env.HERDR_PANE_ID or ''

@@ -15,8 +15,18 @@ M.dests = {
   linear = { 'LINEAR COMMENT', '#8f9bf2' },
   ['linear-doc'] = { 'LINEAR DOC', '#8f9bf2' },
   email = { 'EMAIL', '#ef8a80' },
+  github = { 'GITHUB', '#8ec07c' },
+  commit = { 'COMMIT', '#e5c07b' },
+  prompt = { 'PROMPT', '#56b6c2' },
+  notion = { 'NOTION', '#e0e2ea' },
   text = { 'TEXT', '#b0b4bc' },
 }
+
+-- Destinations written in Markdown: Markdown highlighting and the preview
+local MARKDOWN = { linear = true, ['linear-doc'] = true, github = true, notion = true, prompt = true }
+function M.markdown(dest)
+  return MARKDOWN[dest or M.dest()] == true
+end
 
 function M.valid()
   return M.buf ~= nil and vim.api.nvim_buf_is_valid(M.buf)

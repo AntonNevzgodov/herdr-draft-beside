@@ -2,7 +2,7 @@
 
 Co-write a draft live with [Claude Code](https://code.claude.com). You edit in a [herdr](https://herdr.dev) pane, in a modeless Neovim editor with the keys you know from any macOS editor; Claude edits the same file from its pane beside you. You talk to Claude without leaving the editor: select a passage and ask about it, leave a note on the whole draft, or save to have Claude look at your edits. Claude's edits appear in your text as they land, and Ctrl+Z / Cmd+Z undoes any of them.
 
-A draft is a chat message, a Linear comment or doc, an email, or any other text. The destination sets the formatting and what "finish" means: a saved Slack draft, a Linear comment or document (posted only after you confirm), or the email body or the text on your clipboard. Nothing is sent without you.
+A draft is a chat message, a Linear comment or doc, an email, a GitHub comment, PR description or issue, a commit message, a prompt for another agent, a Notion page, or any other text. The destination sets the formatting and what "finish" means: a saved Slack draft; a Linear comment or document, a GitHub post, a commit, a prompt sent to another herdr agent or a Notion page (each only after you confirm); or the email body or the text on your clipboard. Nothing is sent without you.
 
 ## How it works
 
@@ -33,7 +33,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 | `Ctrl+S` / `Cmd+S` | Ask Claude to look at your edits |
 | `Shift+Option+Enter` | Insert a note to Claude, shown in Claude's orange after the mascot (wraps a selection); Claude acts on it at the next save and removes it |
 | `Ctrl+Z` / `Cmd+Z` | Undo, including Claude's edits |
-| `Ctrl+P` | Rendered Markdown preview (Linear drafts) |
+| `Ctrl+P` | Rendered Markdown preview (Linear, GitHub, Notion and prompt drafts) |
 | `Ctrl+Q` | Close the draft (saves first) |
 
 ## Requirements
@@ -62,7 +62,7 @@ Ask Claude to draft something together, for example "let's draft a reply in #gen
 
 ## Icons
 
-The header shows a small icon for the draft's destination: generic ones drawn for this repo (`skills/draft-beside/assets/logos`: `slack.png`, `linear.png`, `gmail.png`, `text.png`). To use other images, such as a service's own logo, put a PNG with the same name in `skills/draft-beside/assets/logos/overrides/`; that folder isn't part of the repo.
+The header shows a small icon for the draft's destination: generic ones drawn for this repo (`skills/draft-beside/assets/logos`: `slack.png`, `linear.png`, `gmail.png`, `github.png`, `commit.png`, `prompt.png`, `notion.png`, `text.png`). To use other images, such as a service's own logo, put a PNG with the same name in `skills/draft-beside/assets/logos/overrides/`; that folder isn't part of the repo.
 
 ## Mascot
 
@@ -76,7 +76,7 @@ The Neovim client (`skills/draft-beside/nvim`) has headless interaction tests: t
 tests/nvim/run.sh
 ```
 
-`tests/nvim/modeless_spec.lua` covers the modeless editing layer on its own; `tests/nvim/draft_spec.lua` covers the draft client on top of it. The script prints a PASS/FAIL line per test and exits non-zero on any failure. It needs Neovim 0.12 or later on `PATH` and leaves no Neovim state behind.
+`tests/nvim/modeless_spec.lua` covers the modeless editing layer on its own; `tests/nvim/draft_spec.lua` covers the draft client on top of it; `tests/nvim/run.sh draft` (or `modeless`) runs just one of them. The script prints a PASS/FAIL line per test and exits non-zero on any failure. It needs Neovim 0.12 or later on `PATH` and leaves no Neovim state behind.
 
 ## License
 

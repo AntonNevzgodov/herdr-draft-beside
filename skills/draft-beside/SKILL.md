@@ -19,9 +19,13 @@ The file name's first word is the destination. Drafts live in the session scratc
 | Linear comment | `linear ENG-123 (gist).md` | Markdown, no headings unless long | Post, after a yes |
 | Linear doc | `linear-doc (title).md` | Markdown with `##` headings | Create or update, after a yes |
 | Email | `email @person (subject).md` | Plain text: `To:`, optional `Cc:`, `Subject:`, blank line, body | Copy the body |
+| GitHub | `github owner/repo#42 (gist).md` (comment or PR description), `github owner/repo (title).md` (new issue) | GitHub Markdown | Post with `gh`, after a yes |
+| Commit message | `commit (gist).md` | Subject of at most 72 columns (50 is ideal), blank line, body wrapped at 72; the repo's own commit conventions win | `git commit`, after a yes |
+| Prompt for another agent | `prompt <agent or pane> (gist).md` | Markdown, written for an agent: goal, context, constraints, what to report back | Send to that agent, after a yes |
+| Notion page | `notion (title).md` | Markdown with `##` headings | Create or update, after a yes |
 | Anything else | `text (gist).md` or `text <target> (gist).md` | The target's own conventions | Copy the text |
 
-Pick from the request: a message to a Slack channel or person is `slack`; an issue comment is `linear`; a Linear document, spec or proposal is `linear-doc`; an email or email address is `email`; everything else (GitHub, Telegram, a note…) is `text`. If the destination or target is unclear, ask one short question first.
+Pick from the request: a message to a Slack channel or person is `slack`; an issue comment is `linear`; a Linear document, spec or proposal is `linear-doc`; an email or email address is `email`; a GitHub comment, PR description or issue is `github`; a commit message is `commit`; a task or prompt for another agent is `prompt`; a Notion page is `notion`; everything else (Telegram, a note…) is `text`. If the destination or target is unclear, ask one short question first.
 
 In every draft, links are full bare URLs and mentions are `@Name`; conversions happen only when finishing.
 
@@ -30,9 +34,9 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 1. Write the initial content (or nothing) to `<scratchpad>/<file name>`.
 2. Run `"${CLAUDE_SKILL_DIR}/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes.
 3. With several drafts open, say which pane holds which.
-4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to Claude, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = preview (Linear).
+4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to Claude, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = preview (Markdown drafts).
 
-`Ctrl+P` (Linear drafts) swaps this pane for a glow preview and parks Claude in a side tab, where it keeps working; `Ctrl+P` again or `q` in glow brings it back. While `.<name>.preview` exists, don't open new drafts.
+`Ctrl+P` (Markdown drafts: Linear, GitHub, Notion, prompt) swaps this pane for a glow preview and parks Claude in a side tab, where it keeps working; `Ctrl+P` again or `q` in glow brings it back. While `.<name>.preview` exists, don't open new drafts.
 
 ## Messages from the editor
 
@@ -55,6 +59,10 @@ Never publish on your own: "send it", "post it", "ship it" and the like mean the
 - **Slack:** replace each `@Name` with `<@USER_ID>` (`slack_search_users`), save with `slack_send_message_draft` (load it via ToolSearch), then give the link `slack://channel?team=<TEAM_ID>&id=<CHANNEL_ID>`, adding `&message=<thread_ts>` for a thread reply. `<TEAM_ID>` (T…) is in the Slack app's `~/Library/Application Support/Slack/storage/root-state.json` (`workspaces`). Post for real only after a clear yes.
 - **Linear:** ask "Post this as a comment on ENG-123?" (or, for a doc, where it belongs) and call `save_comment` / `save_document` only after a yes; then give the link.
 - **Email:** `pbcopy` the body and give `To:`/`Cc:`/`Subject:` in one line.
+- **GitHub:** ask first, then `gh issue comment 42 -R owner/repo --body-file <file>` for a comment (issues and PRs alike), `gh pr edit 42 -R owner/repo --body-file <file>` for a PR description, or for a new issue `gh issue create -R owner/repo --title "<title>" --body-file <file>` (the title from the file name unless the user gives one); then give the link.
+- **Commit:** in the session's repo, show what is staged (`git status --short`) and ask "Commit the staged changes with this message?"; then `git commit -F <file>` (`--amend` only when asked), and give the commit's short hash.
+- **Prompt:** resolve the target with `herdr agent list`, ask "Send this to <agent> (<pane>)?", then `herdr agent prompt <pane> "$(cat <file>)"`.
+- **Notion:** ask where it belongs (parent page) if unknown, then create or update it with the Notion connector after a yes, and give the link.
 - **Text:** `pbcopy` the whole file and say where it was meant to go.
 
 ## Cleanup

@@ -2,7 +2,7 @@
 # Runs the Neovim client's interaction tests headless: the modeless editing
 # layer on its own (nvim/lua/modeless only), then the draft client
 # (nvim/init.lua) on top of it.
-# Usage: tests/nvim/run.sh   (exit status non-zero on any failure)
+# Usage: tests/nvim/run.sh [modeless|draft]   (exit status non-zero on any failure)
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -36,8 +36,10 @@ suite() {
   echo
 }
 
-suite modeless -u NONE --cmd "set rtp^=$(printf '%q' "$nvim_dir")" -c "luafile $here/modeless_spec.lua"
-suite draft -u "$nvim_dir/init.lua" -c "luafile $here/draft_spec.lua"
+# With a suite name (modeless or draft) only that suite runs
+only="${1:-}"
+[[ -z "$only" || "$only" == modeless ]] && suite modeless -u NONE --cmd "set rtp^=$(printf '%q' "$nvim_dir")" -c "luafile $here/modeless_spec.lua"
+[[ -z "$only" || "$only" == draft ]] && suite draft -u "$nvim_dir/init.lua" -c "luafile $here/draft_spec.lua"
 
 if ((status == 0)); then echo "all tests passed"; else echo "TESTS FAILED"; fi
 exit $status

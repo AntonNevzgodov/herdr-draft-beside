@@ -73,6 +73,10 @@ local logos = {
   ['linear-doc'] = { 'linear.png', 0x4c0002 },
   email = { 'gmail.png', 0x4c0003 },
   text = { 'text.png', 0x4c0004 },
+  github = { 'github.png', 0x4c0005 },
+  commit = { 'commit.png', 0x4c0006 },
+  prompt = { 'prompt.png', 0x4c0007 },
+  notion = { 'notion.png', 0x4c0008 },
 }
 local logo_sent = false
 
@@ -131,12 +135,12 @@ function M.setup(buf)
   local color = (d.dests[dest] or { '', '#b0b4bc' })[2]
   -- Line numbers only for docs; messages, comments and emails read as prose
   for _, win in ipairs(d.wins()) do
-    vim.wo[win].number = dest == 'linear-doc'
+    vim.wo[win].number = dest == 'linear-doc' or dest == 'notion'
   end
   vim.api.nvim_buf_call(buf, function()
     -- Vim's regex Markdown syntax rather than treesitter, so custom syntax matches apply
     pcall(vim.treesitter.stop, buf)
-    if dest:match('^linear') then
+    if d.markdown(dest) then
       if vim.bo.filetype ~= 'markdown' then
         vim.bo.filetype = 'markdown'
         pcall(vim.treesitter.stop, buf)
@@ -161,6 +165,12 @@ function M.setup(buf)
       ]=])
     elseif dest == 'email' then
       vim.cmd([=[syntax match DraftBesideEmailHeader /\%<6l^\(To\|Cc\|Bcc\|Subject\):.*/]=])
+    elseif dest == 'commit' then
+      -- Git's conventions: a subject of at most 72 columns, then a blank line
+      vim.cmd([=[
+        syntax match DraftBesideCommitLong /\%1l\%>72v./
+        syntax match DraftBesideCommitLong /\%2l.\+/
+      ]=])
     end
   end)
   cterm_to_gui()
@@ -189,6 +199,7 @@ function M.setup(buf)
     hi DraftBesideSlackEmoji guifg=#767676
     hi DraftBesideSlackQuote guifg=#8a8a8a cterm=italic gui=italic
     hi DraftBesideEmailHeader guifg=#8a8a8a
+    hi DraftBesideCommitLong guifg=#ff5f5f
     hi DraftBesideUrl guifg=#87afd7 cterm=underline gui=underline
     hi DraftBesideMention guifg=#87d7ff cterm=bold gui=bold
     hi! link DraftBesideNote DraftBesideBoxText
@@ -238,7 +249,7 @@ function M.status()
   if d.valid() then
     chars = vim.fn.strchars(table.concat(vim.api.nvim_buf_get_lines(d.buf, 0, -1, false), '\n'))
   end
-  local keys = '⌥⏎ claude  ⇧⌥⏎ note  ⌥R reply  ' .. (d.dest():match('^linear') and '^P preview  ' or '') .. '^S look '
+  local keys = '⌥⏎ claude  ⇧⌥⏎ note  ⌥R reply  ' .. (d.markdown() and '^P preview  ' or '') .. '^S look '
   local width = vim.api.nvim_win_get_width(vim.g.statusline_winid or 0)
   local hints = width >= vim.fn.strdisplaywidth(keys) + 20 and keys or ''
   -- The fill between the parts is the 'stl' fillchar, so the line reads as a border

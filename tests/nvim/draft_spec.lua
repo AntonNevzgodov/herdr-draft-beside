@@ -1000,4 +1000,15 @@ T.test('header logo: a file in assets/logos/overrides takes the place of the gen
   vim.fn.delete(root, 'rf')
   assert(ok, err)
 end)
+T.test('github, commit, prompt and notion destinations: label, icon, Markdown', function()
+  local d = require('draft_beside.draft')
+  local root = d.root
+  for dest, md in pairs({ github = true, commit = false, prompt = true, notion = true }) do
+    T.eq(dest:upper(), d.dests[dest][1], dest .. ' label')
+    T.eq(md, d.markdown(dest), dest .. ' Markdown')
+  end
+  for _, f in ipairs({ 'github', 'commit', 'prompt', 'notion' }) do
+    T.eq(1, vim.fn.filereadable(root .. '/assets/logos/' .. f .. '.png'), f .. '.png')
+  end
+end)
 T.run('draft client')
