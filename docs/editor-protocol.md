@@ -4,7 +4,7 @@ What an editor needs to do to be the user's side of a draft. `skills/draft-besid
 
 ## Start-up
 
-`scripts/open-draft.sh` opens a herdr pane beside Claude running `scripts/launch.sh`, which shows the destination's icon, name and "Loading…" and then replaces itself with the editor, so quitting the editor closes the pane. The editor gets:
+`scripts/open-draft.sh` opens a herdr pane beside Claude running `scripts/launch.sh`, which shows the destination's icon, name and "Loading…" and then replaces itself with the editor (first it offers to have Claude install jq or Neovim when they're missing, and once a checklist of the optional mascot, service icons and glow), so quitting the editor closes the pane. The editor gets:
 
 - the draft file as its argument: `<dir>/<name>.md`, where `<name>` starts with the destination, one of the keys of `assets/destinations.json` (label, colour, icon and whether it is Markdown), for example `slack #general (release notes).md`
 - `DRAFT_AGENT_PANE`: Claude's herdr pane ID

@@ -43,7 +43,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 - A terminal that passes Cmd and Option keys through to herdr (tested with [Ghostty](https://ghostty.org); see [Terminal setup](#terminal-setup))
 - macOS for the email destination (`pbcopy`)
 - For the finishing steps: the Slack, Linear and Notion Claude connectors for those destinations, and the [GitHub CLI](https://cli.github.com) (`gh`) for GitHub
-- Optional: [glow](https://github.com/charmbracelet/glow) for the preview; a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick to build mascot frames
+- Optional: [glow](https://github.com/charmbracelet/glow) for the preview; a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick and Python 3 to build the mascot
 
 ## Install
 
@@ -84,6 +84,8 @@ Ask Claude to draft something together, for example "draft beside: a reply in #g
 
 The first time, the pane may say that it needs Neovim 0.12 or newer or `jq`. Press Enter and Claude installs what's missing (with Homebrew on macOS); the editor opens by itself once it's there. Esc closes the pane instead.
 
+Once after that, the pane offers the optional extras that aren't set up yet, as a checklist with everything ticked: Claude's mascot, the services' own icons (see [Mascot](#mascot) and [Icons](#icons)) and glow for the Markdown preview. ↑/↓ and Space change the selection, Enter has Claude set up the ticked ones and the editor opens with them, Esc opens the draft without them. Either way it doesn't ask again.
+
 ## Icons
 
 The header shows a small icon for the draft's destination: generic ones drawn for this repo (`skills/draft-beside/assets/logos`: `slack.png`, `linear.png`, `gmail.png`, `github.png`, `commit.png`, `prompt.png`, `notion.png`, `text.png`). To use other images, put a PNG with the same name in `skills/draft-beside/assets/logos/overrides/`; that folder isn't part of the repo.
@@ -92,7 +94,7 @@ For the services' own icons, run `skills/draft-beside/scripts/fetch-icons.sh`: i
 
 ## Mascot
 
-The editor can show a small animated mascot on Claude's box. No images ship with this repo; see [skills/draft-beside/assets/mascot/README.md](skills/draft-beside/assets/mascot/README.md) to add your own.
+The editor can show a small animated mascot on Claude's box. No images ship with this repo. To use Claude's mascot, run `skills/draft-beside/scripts/fetch-mascot.sh`: it downloads the Claude emoji from [slackmojis.com](https://slackmojis.com) into `skills/draft-beside/assets/mascot/src/` on your machine and builds the frames the editor shows (`--force` refetches, `--remove` deletes the mascot). Or ask Claude to "set up the mascot". To use your own images instead, see [skills/draft-beside/assets/mascot/README.md](skills/draft-beside/assets/mascot/README.md).
 
 ## Tests
 

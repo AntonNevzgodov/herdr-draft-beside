@@ -36,7 +36,7 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 3. With several drafts open, say which pane holds which.
 4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to Claude, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = preview (Markdown drafts).
 
-If the user asks for the services' real icons or logos, say it downloads their site icons onto this machine, and after a yes run `"${CLAUDE_SKILL_DIR}/scripts/fetch-icons.sh"` (`--remove` restores the generic icons). Open drafts show them once reopened.
+If the user asks for the services' real icons or logos, say it downloads their site icons onto this machine, and after a yes run `"${CLAUDE_SKILL_DIR}/scripts/fetch-icons.sh"` (`--remove` restores the generic icons). Likewise for the mascot: if the user asks for it, say it downloads the Claude emoji from slackmojis.com onto this machine (needs ImageMagick), and after a yes run `"${CLAUDE_SKILL_DIR}/scripts/fetch-mascot.sh"` (`--remove` deletes it). Open drafts show either once reopened.
 
 `Ctrl+P` (Markdown drafts: Linear, GitHub, Notion, prompt) swaps this pane for a glow preview and parks Claude in a side tab, where it keeps working; `Ctrl+P` again or `q` in glow brings it back. While `.<name>.preview` exists, don't open new drafts.
 
@@ -46,6 +46,7 @@ If the user asks for the services' real icons or logos, say it downloads their s
 - `[draft] ask "<name>" <where> («<quote>»): <request>`: about that passage. `<where>` is `line L:C1-C2`, `lines L1:C1-L2:C2` (columns in characters) or `lines A-B`; positions can shift, so find the passage by the quote (the selected text, lines joined with ` ⏎ `, cut at 160 characters).
 - `[draft] note "<name>": <request>`: about the whole draft.
 - `[draft] setup "<name>": <what's missing>`: the draft's pane needs jq and/or Neovim 0.12 or newer and the user pressed Enter to have Claude install them, which is their go-ahead. On macOS install what's missing with `brew install jq neovim` (or `brew upgrade neovim`); without Homebrew, say how to install it. The pane starts the editor by itself once all is there; confirm in chat, no reply file.
+- `[draft] extras "<name>": <what they want>`: on its one-time checklist the user ticked some of Claude's mascot, the services' own icons and glow, and pressed Enter, which is their go-ahead. For the mascot run `"${CLAUDE_SKILL_DIR}/scripts/fetch-mascot.sh"` (it needs ImageMagick: install it first if `magick` is missing, `brew install imagemagick` on macOS); for the icons run `"${CLAUDE_SKILL_DIR}/scripts/fetch-icons.sh"`; for glow run `brew install glow` (without Homebrew, say how to install it). The pane starts the editor by itself once they're there; confirm in chat, no reply file.
 
 The file is `<scratchpad>/<name>.md`. "Edited" or "look" in chat counts as a save.
 

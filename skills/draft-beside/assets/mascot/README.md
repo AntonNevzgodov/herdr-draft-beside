@@ -2,7 +2,9 @@
 
 The editor shows a small animated mascot on the Claude box's border. The images are not part of this repo; without them the box simply has no mascot.
 
-To add one, put your images in `src/`, one per state (a still PNG or an animated GIF):
+`scripts/fetch-mascot.sh` sets up Claude's mascot: it downloads the Claude emoji from slackmojis.com into `src/` and builds the frames (`--force` refetches, `--remove` deletes the mascot).
+
+To use your own instead, put your images in `src/`, one per state (a still PNG or an animated GIF):
 
 - `idle`: the request input box
 - `working`: while Claude works on a request

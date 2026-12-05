@@ -2,8 +2,9 @@
 # Runs in a new draft pane: shows the destination's icon, name and
 # "Loading…" while Neovim starts, then becomes the editor (exec), so quitting
 # the editor closes the pane. Without jq or Neovim 0.12 or newer it offers to
-# ask Claude to install them (Enter) or to cancel (Esc). open-draft.sh starts
-# it with DRAFT_FILE and DRAFT_AGENT_PANE in the environment.
+# ask Claude to install them (Enter) or to cancel (Esc). Once, it offers the
+# optional extras (mascot, service icons, glow) as a checklist. open-draft.sh starts it
+# with DRAFT_FILE and DRAFT_AGENT_PANE in the environment.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -63,7 +64,7 @@ load_destination() {
 # Text widths below count characters, which needs a UTF-8 locale
 [[ "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" == *UTF-8* ]] || export LC_CTYPE=en_US.UTF-8
 
-WHITE='38;2;224;226;234' DIM='38;2;122;127;138'
+WHITE='38;2;224;226;234' DIM='38;2;122;127;138' ORANGE='38;2;215;119;87' GREEN='38;2;142;192;124'
 
 # ── the screen: centred lines, rebuilt for the pane's current size ─────────
 # Each line has its plain text (for its width) and what is printed
@@ -144,7 +145,8 @@ hints() {
   done
 }
 
-state=loading needs="" action="" asked="" error=""
+# screen: setup or extras; state: loading, ask, waiting or failed
+screen=setup state=loading request="" asked="" esc="" error=""
 
 render() {
   read -r rows cols < <(stty size 2>/dev/null) || true
@@ -155,31 +157,47 @@ render() {
   case "$state" in
     loading) message "$DIM" "Loading…" ;;
     ask)
-      message "$WHITE" "This draft needs $needs"
-      add "" ""
-      if [[ -n "$agent" ]]; then hints Enter "ask Claude to $action" Esc cancel; else hints Esc close; fi
+      if [[ "$screen" == setup ]]; then
+        message "$WHITE" "This draft needs $needs"
+        add "" ""
+        if [[ -n "$agent" ]]; then hints Enter "ask Claude to $asked" Esc cancel; else hints Esc close; fi
+      else
+        message "$WHITE" "Set up the extras?"
+        message "$DIM" "Installed on this machine. You won't be asked again."
+        add "" ""
+        checklist
+        add "" ""
+        hints "↑↓" move Space toggle Enter "ask Claude" Esc "no thanks"
+      fi
       ;;
     waiting)
       message "$WHITE" "Asked Claude to $asked"
       add "" ""
-      hints "" "Waiting…" Esc cancel
+      hints "" "Waiting…" Esc "$esc"
       ;;
     failed)
       message "$WHITE" "Couldn't reach Claude: $error"
       add "" ""
-      hints Enter "try again" Esc cancel
+      hints Enter "try again" Esc "$esc"
       ;;
   esac
-  local n=${#plain[@]} i top col
+  # The whole frame goes out in one write, each row overwritten in place
+  # rather than the screen cleared first, inside a synchronized update
+  # (mode 2026) where the terminal supports it: no flicker between frames
+  local n=${#plain[@]} i r top col frame=$'\e[?2026h\e[?25l' seq
   top=$(((rows - n) / 2 + 1))
   ((top >= 1)) || top=1
-  printf '\e[?25l\e[2J'
-  for ((i = 0; i < n; i++)); do
-    [[ -n "${plain[i]}" ]] || continue
+  for ((r = 1; r <= rows; r++)); do
+    printf -v seq '\e[%d;1H\e[2K' "$r"
+    frame+="$seq"
+    i=$((r - top))
+    ((i >= 0 && i < n)) && [[ -n "${plain[i]}" ]] || continue
     col=$(((cols - ${#plain[i]}) / 2 + 1))
     ((col >= 1)) || col=1
-    printf '\e[%d;%dH%s' "$((top + i))" "$col" "${out[i]}"
+    printf -v seq '\e[%dG' "$col"
+    frame+="$seq${out[i]}"
   done
+  printf '%s\e[?2026l' "$frame"
 }
 
 # The installed Neovim's version ("0.12.7"), empty without one
@@ -208,6 +226,15 @@ read_key() {
   (
     IFS= read -rsn1 ${1:+-t "$1"} k </dev/tty
     rc=$?
+    # An arrow key's escape sequence arrives at once, a lone Esc doesn't:
+    # take whatever follows within 0.1 s (dd, as bash 3.2 has no
+    # fractional read timeout)
+    if [[ "${k:-}" == $'\e' ]]; then
+      tty="$(stty -g </dev/tty)"
+      stty -icanon -echo min 0 time 1 </dev/tty
+      k+="$(dd bs=1 count=2 </dev/tty 2>/dev/null)"
+      stty "$tty" </dev/tty
+    fi
     printf '%s' "${k:-}" >"$keyfile"
     exit "$rc"
   ) &
@@ -242,10 +269,11 @@ check() {
   fi
 }
 
-# Something is missing: Enter asks Claude to install it, then the screen waits
-# and starts the editor once all is there (checked every 2 s); Esc closes the
-# pane
-setup() {
+# A screen that asks Claude for something, with <screen>_request (sets
+# `request` and `asked`; fails when there's nothing to ask), <screen>_ready
+# (checked every 2 s after asking), <screen>_leave (Esc) and <screen>_key
+# (any other key while asking)
+ask_claude() {
   keyfile="$(mktemp)"
   trap 'rm -f "$keyfile"' EXIT
   trap 'resized=1' WINCH
@@ -254,41 +282,180 @@ setup() {
   while :; do
     if [[ "$state" == waiting ]]; then
       if ! read_key 2; then
-        local before="$needs"
-        check
-        if [[ -z "$needs" ]]; then
-          rm -f "$keyfile"
-          trap - EXIT WINCH
-          return 0
-        fi
-        # One of them arrived: the header can show the destination now
-        if [[ "$needs" != "$before" ]]; then
-          load_destination
-          render
-        fi
+        "${screen}_ready" && break
         continue
       fi
     else
       read_key || continue
     fi
     case "$key" in
-      $'\e') exit 0 ;;
+      $'\e')
+        "${screen}_leave"
+        break
+        ;;
       '')
         [[ -n "$agent" && "$state" != waiting ]] || continue
-        if error="$("$root/scripts/bridge.sh" send "$agent" "[draft] setup \"$name\": the draft's pane needs $needs. Install or upgrade what's missing; the draft opens by itself once it's all there." 2>&1)"; then
-          state=waiting asked="$action"
+        if ! "${screen}_request"; then
+          "${screen}_leave"
+          break
+        fi
+        if error="$("$root/scripts/bridge.sh" send "$agent" "$request" 2>&1)"; then
+          state=waiting
         else
           state=failed error="${error#*: }"
         fi
         render
         ;;
+      *)
+        [[ "$state" == ask ]] || continue
+        "${screen}_key"
+        render
+        ;;
     esac
   done
+  rm -f "$keyfile"
+  trap - EXIT WINCH
+}
+
+# ── setup: jq or Neovim is missing ─────────────────────────────────────────
+# Enter asks Claude to install it and the editor starts once all is there;
+# Esc closes the pane
+
+setup_request() {
+  request="[draft] setup \"$name\": the draft's pane needs $needs. Install or upgrade what's missing; the draft opens by itself once it's all there."
+  asked="$action"
+}
+
+# Done once nothing is missing. If jq arrives first, the header can show the
+# destination already.
+setup_ready() {
+  local before="$needs"
+  check
+  [[ -n "$needs" ]] || return 0
+  if [[ "$needs" != "$before" ]]; then
+    load_destination
+    render
+  fi
+  return 1
+}
+
+setup_leave() {
+  exit 0
+}
+
+setup_key() {
+  :
+}
+
+# ── extras: a checklist of the optional extras not set up yet ─────────────
+# Offered once per install: the marker sits next to the extras themselves,
+# so an install without them asks again. Enter asks Claude for the ticked
+# ones and the editor starts once they're there; Esc goes on without them.
+EXTRA_LABELS=(
+  "mascot:Claude's mascot on its box"
+  "icons:The services' own icons"
+  "glow:glow, for the Markdown preview"
+)
+extras=() ticked=() current=0
+
+# The extras not set up yet, in `missing` (" mascot icons glow"). The icons
+# need macOS (fetch-icons.sh converts them with sips).
+extras_missing() {
+  missing=""
+  [[ -f "$root/assets/mascot/frames.json" ]] || missing+=" mascot"
+  if command -v sips >/dev/null && ! compgen -G "$root/assets/logos/overrides/*.png" >/dev/null; then
+    missing+=" icons"
+  fi
+  command -v glow >/dev/null || missing+=" glow"
+}
+
+# An extra's checklist label, in `label_of`
+extra_label() {
+  local entry
+  for entry in "${EXTRA_LABELS[@]}"; do
+    [[ "${entry%%:*}" != "$1" ]] || label_of="${entry#*:}"
+  done
+}
+
+# The checklist rows, padded to one width so they line up when centred
+checklist() {
+  local i w=0 row mark dot dot_sgr sgr
+  for ((i = 0; i < ${#extras[@]}; i++)); do
+    extra_label "${extras[i]}"
+    ((${#label_of} <= w)) || w=${#label_of}
+  done
+  for ((i = 0; i < ${#extras[@]}; i++)); do
+    extra_label "${extras[i]}"
+    row="$label_of"
+    while ((${#row} < w)); do row+=" "; done
+    mark=" " dot="○" dot_sgr="$WHITE" sgr="$DIM"
+    ((i != current)) || mark="›"
+    ((!ticked[i])) || dot="●" dot_sgr="$GREEN" sgr="$WHITE"
+    add "$mark $dot $row" "$(printf '\e[%sm%s \e[%sm%s \e[%sm%s\e[0m' "$ORANGE" "$mark" "$dot_sgr" "$dot" "$sgr" "$row")"
+  done
+}
+
+extras_key() {
+  local n=${#extras[@]}
+  case "$key" in
+    $'\e[A' | $'\eOA') current=$(((current + n - 1) % n)) ;;
+    $'\e[B' | $'\eOB') current=$(((current + 1) % n)) ;;
+    ' ') ticked[current]=$((!ticked[current])) ;;
+  esac
+}
+
+extras_request() {
+  local i wanted=() list=""
+  for ((i = 0; i < ${#extras[@]}; i++)); do
+    ((!ticked[i])) || wanted+=("${extras[i]}")
+  done
+  ((${#wanted[@]})) || return 1
+  for ((i = 0; i < ${#wanted[@]}; i++)); do
+    ((i == 0)) || list+=$([[ $i == $((${#wanted[@]} - 1)) ]] && echo " and " || echo ", ")
+    case "${wanted[i]}" in
+      mascot) list+="Claude's mascot" ;;
+      icons) list+="the services' own icons" ;;
+      glow) list+="glow (for the Markdown preview)" ;;
+    esac
+  done
+  offered="${wanted[*]}"
+  request="[draft] extras \"$name\": the user wants $list. Set them up; the draft opens by itself once they're there."
+  asked="set them up"
+  ((${#wanted[@]} > 1)) || asked="set it up"
+}
+
+extras_ready() {
+  local item
+  extras_missing
+  for item in $offered; do
+    [[ "$missing" != *"$item"* ]] || return 1
+  done
+}
+
+extras_leave() {
+  :
+}
+
+offer_extras() {
+  local marker="$root/assets/.extras-offered" item
+  [[ -n "$agent" && ! -e "$marker" ]] || return 0
+  extras_missing
+  [[ -n "$missing" ]] || return 0
+  touch "$marker" 2>/dev/null
+  for item in $missing; do
+    extras+=("$item") ticked+=(1)
+  done
+  screen=extras esc="open the draft"
+  ask_claude
 }
 
 load_destination
 check
-[[ -z "$needs" ]] || setup
+if [[ -n "$needs" ]]; then
+  screen=setup esc=cancel asked="$action"
+  ask_claude
+fi
+offer_extras
 state=loading
 render
 
