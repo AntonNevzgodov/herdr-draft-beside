@@ -19,7 +19,7 @@ The file name's first word is the destination. Drafts live in the session scratc
 | Linear comment | `linear ENG-123 (gist).md` | Markdown, no headings unless long | Post, after a yes |
 | Linear doc | `linear-doc (title).md` | Markdown with `##` headings | Create or update, after a yes |
 | Email | `email @person (subject).md` | Plain text: `To:`, optional `Cc:`, `Subject:`, blank line, body | Copy the body |
-| GitHub | `github owner/repo#42 (gist).md` (comment or PR description), `github owner/repo (title).md` (new issue) | GitHub Markdown | Post with `gh`, after a yes |
+| GitHub | `github owner.repo#42 (gist).md` (comment or PR description), `github owner.repo (title).md` (new issue); a dot joins owner and repo, since a file name can't hold `/` | GitHub Markdown | Post with `gh`, after a yes |
 | Commit message | `commit (gist).md` | Subject of at most 72 columns (50 is ideal), blank line, body wrapped at 72; the repo's own commit conventions win | `git commit`, after a yes |
 | Prompt for another agent | `prompt <agent or pane> (gist).md` | Markdown, written for an agent: goal, context, constraints, what to report back | Send to that agent, after a yes |
 | Notion page | `notion (title).md` | Markdown with `##` headings | Create or update, after a yes |
