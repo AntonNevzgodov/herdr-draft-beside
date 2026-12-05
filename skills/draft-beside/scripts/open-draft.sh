@@ -54,9 +54,10 @@ fi
 
 pane=$(jq -r '.result.pane.pane_id' <<<"$split_json")
 herdr pane rename "$pane" "$label" >/dev/null
-# Only the client's own init file: no user config, shada, swap or log file
+# Only the client's own init file: no user config, shada, swap or log file.
+# exec replaces the pane's shell, so quitting the editor closes the pane.
 run="NVIM_LOG_FILE=/dev/null nvim --clean -n -i NONE -u $(printf '%q' "$root/nvim/init.lua")"
-herdr pane run "$pane" "DRAFT_AGENT_PANE=$(printf '%q' "$HERDR_PANE_ID") $run $(printf '%q' "$file")" >/dev/null
+herdr pane run "$pane" "exec env DRAFT_AGENT_PANE=$(printf '%q' "$HERDR_PANE_ID") $run $(printf '%q' "$file")" >/dev/null
 
 for _ in $(seq 1 20); do
   if herdr pane process-info --pane "$pane" | jq -e '.result.process_info.foreground_processes[]? | select(.name == "nvim")' >/dev/null; then

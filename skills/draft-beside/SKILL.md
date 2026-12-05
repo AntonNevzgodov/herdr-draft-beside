@@ -67,4 +67,4 @@ Never publish on your own: "send it", "post it", "ship it" and the like mean the
 
 ## Cleanup
 
-When the user says it went out ("Sent", "Posted") or Claude published it: `herdr pane close <pane-id>`, delete the draft and its `.reply`, confirm in one line (ask which if unclear). Done or abandoned without sending: close the pane, keep the file. Never close panes this skill didn't create.
+When the user says it went out ("Sent", "Posted") or Claude published it: `herdr pane close <pane-id>`, delete the draft and its `.reply`, confirm in one line (ask which if unclear). Done or abandoned without sending: close the pane, keep the file. Quitting the editor (Ctrl+Q) closes its pane itself; skip closing a pane that's already gone. Never close panes this skill didn't create.
