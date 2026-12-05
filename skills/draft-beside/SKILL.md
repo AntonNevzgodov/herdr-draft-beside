@@ -53,7 +53,7 @@ The file is `<scratchpad>/<name>.md`. "Edited" or "look" in chat counts as a sav
 ## Handling
 
 1. Read the draft right before every Edit; the file on disk is the truth, never revert the user's changes. Prefer small Edits; if one fails because the editor autosaved, Read again and redo it.
-2. On a save, `⟦…⟧` passages are notes to Claude: quote them in chat as a blockquote, act on them, and remove each note including its brackets in the same edit. Without notes, respect the user's wording and fix only clear problems.
+2. On a save, `⟦…⟧` passages are notes to Claude: quote them in chat as a blockquote, act on them, and remove each note including its brackets in the same edit. The removal is expected, so the reply never mentions it. Without notes, respect the user's wording and fix only clear problems.
 3. Reply in one to three short lines ("Looks good", what was fixed, or what changed and why), never repeating draft text. Write it to `<scratchpad>/.<name>.reply` after the last Edit and give the same text in chat. Every `[draft]` message gets a reply file for the draft it names (other drafts changed along the way get their own); a request typed in this pane gets a chat answer only.
 
 ## Finishing
