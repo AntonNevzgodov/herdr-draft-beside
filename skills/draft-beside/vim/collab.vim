@@ -356,11 +356,6 @@ function! s:SetState(state) abort
     let s:awaiting = 0
   endif
   let s:agent_state = a:state
-  if a:state !=# 'working'
-    let [s:spinner, s:spinner_missing] = ['', 0]
-  elseif !s:read_timer
-    call s:ScreenTick(0)
-  endif
   call s:SpinPopup()
   redrawtabline
 endfunction
@@ -376,50 +371,6 @@ function! s:AwaitTimeout(since) abort
   else
     let s:awaiting = 0
     call s:SpinPopup()
-  endif
-endfunction
-
-" ── spinner text, read from Claude's screen while it works on this draft ───
-" herdr reports a screen match only once, so the changing spinner line is
-" read every 300ms. Status never depends on this read.
-let s:reading = 0
-let s:read_timer = 0
-let s:spinner_missing = 0
-
-function! s:ScreenTick(t) abort
-  let s:read_timer = 0
-  if s:reading || !s:awaiting || s:agent_state !=# 'working'
-    return
-  endif
-  let s:reading = 1
-  let s:read_out = []
-  call job_start([s:herdr, 'pane', 'read', s:agent, '--source', 'visible', '--format', 'ansi'], {
-        \ 'out_cb': {ch, msg -> add(s:read_out, msg)}, 'err_io': 'null',
-        \ 'exit_cb': function('s:ScreenGot')})
-endfunction
-
-" Claude Code's spinner line looks like "✻ Leavening… (19s · ↓ 1.5k tokens)".
-" The screen is read with colours so the box can repeat Claude Code's own.
-function! s:ScreenGot(job, status) abort
-  let s:reading = 0
-  if s:agent_state !=# 'working'
-    return
-  endif
-  let s:spinner = ''
-  let s:spinner_ansi = ''
-  for l:raw in reverse(copy(s:read_out))
-    let l:line = substitute(l:raw, '\e\[[0-9;:]*m\|\r', '', 'g')
-    if l:line =~# '^\S \S\+…' && l:line !~# '^⏺'
-      let s:spinner = trim(l:line)
-      let s:spinner_ansi = l:raw
-      break
-    endif
-  endfor
-  let s:spinner_missing = s:spinner ==# ''
-  call s:SpinPopup()
-  redrawtabline
-  if !s:read_timer
-    let s:read_timer = timer_start(300, function('s:ScreenTick'))
   endif
 endfunction
 
@@ -467,78 +418,33 @@ function! s:CtermToGui() abort
   endfor
 endfunction
 
-" Split an SGR-coloured line into [[text, colour], ...]; colour is a hex string,
-" empty for the default
-function! s:AnsiSegments(s) abort
-  let l:segs = []
-  let l:color = ''
-  let l:pos = 0
-  let l:s = substitute(a:s, '\r', '', 'g')
-  while l:pos < strlen(l:s)
-    let l:m = matchstrpos(l:s, '\e\[[0-9;:]*m', l:pos)
-    let l:end = l:m[1] < 0 ? strlen(l:s) : l:m[1]
-    if l:end > l:pos
-      call add(l:segs, [strpart(l:s, l:pos, l:end - l:pos), l:color])
-    endif
-    if l:m[1] < 0
-      break
-    endif
-    let l:c = split(l:m[0][2:-2], '[;:]', 1)
-    let l:i = 0
-    while l:i < len(l:c)
-      if l:c[l:i] ==# '0' || l:c[l:i] ==# '' || l:c[l:i] ==# '39'
-        let l:color = ''
-      elseif l:c[l:i] ==# '38' && get(l:c, l:i + 1, '') ==# '2' && l:i + 4 < len(l:c)
-        let l:color = printf('#%02x%02x%02x', str2nr(l:c[l:i + 2]), str2nr(l:c[l:i + 3]), str2nr(l:c[l:i + 4]))
-        let l:i += 4
-      elseif l:c[l:i] ==# '38' && get(l:c, l:i + 1, '') ==# '5' && l:i + 2 < len(l:c)
-        let l:color = s:Idx2Hex(str2nr(l:c[l:i + 2]))
-        let l:i += 2
-      elseif l:c[l:i] =~# '^3[0-7]$'
-        let l:color = s:Idx2Hex(str2nr(l:c[l:i]) - 30)
-      elseif l:c[l:i] =~# '^9[0-7]$'
-        let l:color = s:Idx2Hex(str2nr(l:c[l:i]) - 82)
-      endif
-      let l:i += 1
-    endwhile
-    let l:pos = l:m[2]
-  endwhile
-  return l:segs
-endfunction
-
-" Popup line with one text property per coloured run
-function! s:ColorLine(ansi) abort
-  let l:text = ''
-  let l:props = []
-  for [l:t, l:color] in s:AnsiSegments(a:ansi)
-    if l:color !=# ''
-      let l:type = 'collab_c' . l:color[1:]
-      if empty(prop_type_get(l:type))
-        exe 'hi CollabC' . l:color[1:] . ' guifg=' . l:color
-        call prop_type_add(l:type, {'highlight': 'CollabC' . l:color[1:]})
-      endif
-      call add(l:props, {'col': strlen(l:text) + 1, 'length': strlen(l:t), 'type': l:type})
-    endif
-    let l:text .= l:t
-  endfor
-  let l:lead = strlen(matchstr(l:text, '^\s*'))
-  let l:text = trim(l:text)
-  for l:p in l:props
-    let l:p.col = max([1, l:p.col - l:lead])
-  endfor
-  return [{'text': l:text, 'props': filter(l:props, 'v:val.col <= strlen(l:text)')}]
-endfunction
-
-" Orange box with Claude's spinner line, bottom right, while it works.
-" Replies use the same box, so the spinner turns into the reply; once a
-" reply is shown the spinner stays hidden until the next request.
-let s:spinner = ''
-let s:spinner_ansi = ''
+" Orange box with "✻ Working… (12s)", bottom right, while Claude works on
+" this draft's request. Replies use the same box, so the working line turns
+" into the reply; once a reply is shown the box stays hidden until the next
+" request.
 let s:spin_popup = 0
 let s:spin_hold = 0
-let s:spin_w = 0
+let s:spin_tick = 0
+let s:work_start = 0
 hi CollabSpin guifg=#d77757
 hi CollabSpinText guifg=#eb9f7f
+for [s:t, s:hl] in [['collab_spin', 'CollabSpin'], ['collab_spin_text', 'CollabSpinText']]
+  if empty(prop_type_get(s:t))
+    call prop_type_add(s:t, {'highlight': s:hl})
+  endif
+endfor
+
+" Box line: the icon in Claude orange, the text in the lighter orange
+function! s:BoxLine(icon, text) abort
+  let l:at = strlen(a:icon) + 2
+  return [{'text': a:icon . ' ' . a:text, 'props': [
+        \ {'col': 1, 'length': strlen(a:icon), 'type': 'collab_spin'},
+        \ {'col': l:at, 'length': strlen(a:text), 'type': 'collab_spin_text'}]}]
+endfunction
+
+function! s:Elapsed(secs) abort
+  return a:secs < 60 ? a:secs . 's' : (a:secs / 60) . 'm ' . (a:secs % 60) . 's'
+endfunction
 
 function! s:BoxOpts() abort
   let l:w = min([72, &columns - 8])
@@ -550,38 +456,38 @@ function! s:BoxOpts() abort
 endfunction
 
 function! s:SpinClose() abort
+  call timer_stop(s:spin_tick)
+  let s:spin_tick = 0
   if s:spin_popup && !empty(popup_getpos(s:spin_popup))
     call popup_close(s:spin_popup)
   endif
   let s:spin_popup = 0
-  let s:spin_w = 0
 endfunction
 
 function! s:SpinPopup() abort
   " Preview hides Claude's pane, so an approval prompt there must show here
   if s:preview_on && s:agent_state ==# 'blocked'
-    let l:text = '⚠ Claude needs your approval · Ctrl-P to show it'
-    let l:line = s:ColorLine("\e[38;2;235;159;127m" . l:text)
+    let l:line = s:BoxLine('⚠', 'Claude needs your approval · Ctrl-P to show it')
     let l:state = 'fail'
-  elseif (s:spinner ==# '' && !s:spinner_missing) || s:spin_hold || !s:awaiting || s:agent_state !=# 'working'
+  elseif s:spin_hold || !s:awaiting || s:agent_state !=# 'working'
     call s:SpinClose()
     return
   else
-    " No spinner line on Claude's screen: a plain one in the same colours
-    let l:ansi = s:spinner !=# '' ? s:spinner_ansi : "\e[38;2;215;119;87m✻ \e[38;2;235;159;127mWorking…"
-    let l:line = s:ColorLine(l:ansi)
-    let l:text = l:line[0].text
+    let l:line = s:BoxLine('✻', 'Working… (' . s:Elapsed(localtime() - s:work_start) . ')')
     let l:state = 'working'
+    if !s:spin_tick
+      let s:spin_tick = timer_start(1000, {-> s:SpinPopup()}, {'repeat': -1})
+    endif
   endif
-  " Fixed width (fits "✻ Recombobulating… (1m 46s · ↓ 8.3k tokens)"), so the box
-  " is the same in every draft and doesn't twitch as the counters change length
-  let s:spin_w = max([s:spin_w, min([46, &columns - 8]), strdisplaywidth(l:text)])
+  " Fixed minimum width, so the box is the same in every draft and doesn't
+  " twitch as the timer grows
+  let l:w = max([min([24, &columns - 8]), strdisplaywidth(l:line[0].text)])
   if s:spin_popup && !empty(popup_getpos(s:spin_popup))
     call popup_settext(s:spin_popup, l:line)
-    call popup_setoptions(s:spin_popup, {'minwidth': s:spin_w})
+    call popup_setoptions(s:spin_popup, {'minwidth': l:w})
   else
     let s:spin_popup = popup_create(l:line, extend(s:BoxOpts(),
-          \ {'zindex': 50, 'minwidth': s:spin_w, 'highlight': 'Normal'}))
+          \ {'zindex': 50, 'minwidth': l:w, 'highlight': 'Normal'}))
   endif
   call s:MascotShow(s:spin_popup, l:state)
 endfunction
@@ -669,6 +575,8 @@ function! s:Flush() abort
   " Follow Claude from before the prompt goes out: herdr can push "working"
   " before this job's exit callback runs
   let [s:awaiting, s:seen_busy, s:awaiting_since] = [1, 0, reltimefloat(reltime())]
+  " The box's timer counts from sending, like Claude Code's own
+  let s:work_start = localtime()
   call job_start([s:herdr, 'agent', 'prompt', s:agent, s:pending[0]], {
         \ 'out_io': 'null', 'err_cb': {ch, msg -> add(s:err, msg)},
         \ 'exit_cb': function('s:Sent')})
