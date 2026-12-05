@@ -20,7 +20,7 @@ A draft is a chat message, a Linear comment or doc, an email, or any other text.
 - Claude answers each request in one to three lines, written to a reply file that the editor shows in a box. A plugin Stop hook sends Claude back if it finishes a request without writing that reply.
 - While Claude works on a request, the same box shows "✻ Working… (12s)". The status comes from herdr's agent status; Claude's screen is never read.
 
-The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.md). The Neovim client (`skills/draft-beside/nvim`) is built from two layers: a standalone modeless editing layer (`lua/modeless`, one key table for typing and selecting) and the draft and Claude flow on top (`lua/draft_beside`). The original vim client (`skills/draft-beside/vim/collab.vim`) still works with `DRAFT_EDITOR=vim`.
+The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.md). The Neovim client (`skills/draft-beside/nvim`) is built from two layers: a standalone modeless editing layer (`lua/modeless`, one key table for typing and selecting) and the draft and Claude flow on top (`lua/draft_beside`).
 
 ## In the editor
 
@@ -39,7 +39,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 ## Requirements
 
 - Claude Code running in a herdr pane (tested with herdr 0.9.5)
-- Neovim 0.12 (or Vim 9.1 with `+popupwin` and `+textprop` for the vim client)
+- Neovim 0.12
 - `jq`
 - macOS for the email destination (`pbcopy`)
 - Optional: [glow](https://github.com/charmbracelet/glow) for the preview; a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick to build mascot frames

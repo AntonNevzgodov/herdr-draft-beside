@@ -1,6 +1,6 @@
 # Editor protocol
 
-What an editor needs to do to be the user's side of a draft. `skills/draft-beside/nvim` (Neovim) is the reference client and `skills/draft-beside/vim/collab.vim` an older one; another editor can replace them by doing the same things. The editor never talks to herdr or Claude directly: it starts processes and reads files.
+What an editor needs to do to be the user's side of a draft. `skills/draft-beside/nvim` (Neovim) is the reference client; another editor can replace it by doing the same things. The editor never talks to herdr or Claude directly: it starts processes and reads files.
 
 ## Start-up
 

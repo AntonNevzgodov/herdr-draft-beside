@@ -127,7 +127,7 @@ function M.setup(buf)
     vim.wo[win].number = dest == 'linear-doc'
   end
   vim.api.nvim_buf_call(buf, function()
-    -- Vim's regex Markdown syntax, as in the vim client, rather than treesitter
+    -- Vim's regex Markdown syntax rather than treesitter, so custom syntax matches apply
     pcall(vim.treesitter.stop, buf)
     if dest:match('^linear') then
       if vim.bo.filetype ~= 'markdown' then

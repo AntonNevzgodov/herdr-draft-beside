@@ -5,7 +5,7 @@ description: Live co-editing of a draft (chat message, Linear comment or doc, em
 
 # Draft beside
 
-The user edits a draft file in an editor pane next to this Claude pane (modeless Neovim, or vim with `DRAFT_EDITOR=vim`); Claude edits the same file with Read/Edit/Write. The editor reloads Claude's edits live, autosaves the user's, sends the user's requests here as prompts, and shows Claude's short replies in its Claude box.
+The user edits a draft file in an editor pane next to this Claude pane (a modeless Neovim); Claude edits the same file with Read/Edit/Write. The editor reloads Claude's edits live, autosaves the user's, sends the user's requests here as prompts, and shows Claude's short replies in its Claude box.
 
 If `test "${HERDR_ENV:-}" = 1` fails, Claude is not inside herdr: create the file anyway and tell the user to open it with `nvim --clean -n -i NONE -u "${CLAUDE_SKILL_DIR}/nvim/init.lua" '<file>'`; requests from it won't reach Claude, so the user says "edited" in chat. Use the `herdr` skill for any pane work beyond the scripts.
 
@@ -30,7 +30,7 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 1. Write the initial content (or nothing) to `<scratchpad>/<file name>`.
 2. Run `"${CLAUDE_SKILL_DIR}/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes.
 3. With several drafts open, say which pane holds which.
-4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = preview (Linear). (vim client: select+`Enter` ask, `Enter` note, `Tab` reply, `:w` look, `u` undo.)
+4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = preview (Linear).
 
 `Ctrl+P` (Linear drafts) swaps this pane for a glow preview and parks Claude in a side tab, where it keeps working; `Ctrl+P` again or `q` in glow brings it back. While `.<name>.preview` exists, don't open new drafts.
 
