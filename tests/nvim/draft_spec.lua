@@ -976,4 +976,28 @@ T.test('Ctrl+S / Cmd+S save without printing the file report', function()
   T.eq(nil, msgs:find('%d+L, %d+B'), 'no file report: ' .. msgs)
   T.eq({ 'saved text' }, vim.fn.readfile(path), 'file written')
 end)
+T.test('header logo: a file in assets/logos/overrides takes the place of the generic icon', function()
+  local d = require('draft_beside.draft')
+  local look = require('draft_beside.look')
+  local kitty = require('draft_beside.kitty')
+  local root = vim.fn.tempname()
+  vim.fn.mkdir(root .. '/assets/logos/overrides', 'p')
+  vim.fn.writefile({ 'icon' }, root .. '/assets/logos/slack.png')
+  local real_root, real_send, sent_file = d.root, kitty.send_image, nil
+  kitty.send_image = function(file)
+    sent_file = file
+    return false
+  end
+  d.root = root
+  local ok, err = pcall(function()
+    look.send_logo()
+    T.eq(root .. '/assets/logos/slack.png', sent_file, 'generic icon')
+    vim.fn.writefile({ 'logo' }, root .. '/assets/logos/overrides/slack.png')
+    look.send_logo()
+    T.eq(root .. '/assets/logos/overrides/slack.png', sent_file, 'override')
+  end)
+  d.root, kitty.send_image = real_root, real_send
+  vim.fn.delete(root, 'rf')
+  assert(ok, err)
+end)
 T.run('draft client')

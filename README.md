@@ -60,6 +60,10 @@ Or as a plain skill: copy or symlink `skills/draft-beside` to `~/.claude/skills/
 
 Ask Claude to draft something together, for example "let's draft a reply in #general beside me", or run `/draft-beside:draft-beside` (`/draft-beside` when installed as a plain skill). Claude creates the draft, opens it in an editor pane to its right, and you both start editing.
 
+## Icons
+
+The header shows a small icon for the draft's destination: generic ones drawn for this repo (`skills/draft-beside/assets/logos`: `slack.png`, `linear.png`, `gmail.png`, `text.png`). To use other images, such as a service's own logo, put a PNG with the same name in `skills/draft-beside/assets/logos/overrides/`; that folder isn't part of the repo.
+
 ## Mascot
 
 The editor can show a small animated mascot on Claude's box. No images ship with this repo; see [skills/draft-beside/assets/mascot/README.md](skills/draft-beside/assets/mascot/README.md) to add your own.
