@@ -36,6 +36,8 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 3. With several drafts open, say which pane holds which.
 4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to Claude, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = preview (Markdown drafts).
 
+If the user asks for the services' real icons or logos, say it downloads their site icons onto this machine, and after a yes run `"${CLAUDE_SKILL_DIR}/scripts/fetch-icons.sh"` (`--remove` restores the generic icons). Open drafts show them once reopened.
+
 `Ctrl+P` (Markdown drafts: Linear, GitHub, Notion, prompt) swaps this pane for a glow preview and parks Claude in a side tab, where it keeps working; `Ctrl+P` again or `q` in glow brings it back. While `.<name>.preview` exists, don't open new drafts.
 
 ## Messages from the editor

@@ -62,7 +62,9 @@ Ask Claude to draft something together, for example "let's draft a reply in #gen
 
 ## Icons
 
-The header shows a small icon for the draft's destination: generic ones drawn for this repo (`skills/draft-beside/assets/logos`: `slack.png`, `linear.png`, `gmail.png`, `github.png`, `commit.png`, `prompt.png`, `notion.png`, `text.png`). To use other images, such as a service's own logo, put a PNG with the same name in `skills/draft-beside/assets/logos/overrides/`; that folder isn't part of the repo.
+The header shows a small icon for the draft's destination: generic ones drawn for this repo (`skills/draft-beside/assets/logos`: `slack.png`, `linear.png`, `gmail.png`, `github.png`, `commit.png`, `prompt.png`, `notion.png`, `text.png`). To use other images, put a PNG with the same name in `skills/draft-beside/assets/logos/overrides/`; that folder isn't part of the repo.
+
+For the services' own icons, run `skills/draft-beside/scripts/fetch-icons.sh`: it downloads Slack's, Linear's, Gmail's, GitHub's and Notion's site icons into that folder on your machine (`--force` refetches, `--remove` goes back to the generic icons). Or ask Claude to "use the real logos".
 
 ## Mascot
 
