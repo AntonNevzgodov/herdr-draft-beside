@@ -69,6 +69,7 @@ local logos = {
   linear = { 'linear.png', 0x4c0002 },
   ['linear-doc'] = { 'linear.png', 0x4c0002 },
   email = { 'gmail.png', 0x4c0003 },
+  text = { 'text.png', 0x4c0004 },
 }
 local logo_sent = false
 

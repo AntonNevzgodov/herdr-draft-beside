@@ -22,9 +22,9 @@ if [[ "${HERDR_ENV:-}" != 1 ]]; then
 fi
 
 case "$name" in
-  "slack "* | "linear "* | "linear-doc "* | "email "*) ;;
+  "slack "* | "linear "* | "linear-doc "* | "email "* | "text "*) ;;
   *)
-    echo "file name must start with slack, linear, linear-doc or email: $name" >&2
+    echo "file name must start with slack, linear, linear-doc, email or text: $name" >&2
     exit 2
     ;;
 esac

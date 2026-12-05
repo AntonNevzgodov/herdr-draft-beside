@@ -2,7 +2,7 @@
 
 Co-write a draft live with [Claude Code](https://code.claude.com). You edit in a [herdr](https://herdr.dev) pane, in a modeless Neovim editor with the keys you know from any macOS editor; Claude edits the same file from its pane beside you. You talk to Claude without leaving the editor: select a passage and ask about it, leave a note on the whole draft, or save to have Claude look at your edits. Claude's edits appear in your text as they land, and Ctrl+Z / Cmd+Z undoes any of them.
 
-A draft is a chat message, a Linear comment or doc, or an email. The destination sets the formatting and what "finish" means: a saved Slack draft, a Linear comment or document (posted only after you confirm), or the email body on your clipboard. Nothing is sent without you.
+A draft is a chat message, a Linear comment or doc, an email, or any other text. The destination sets the formatting and what "finish" means: a saved Slack draft, a Linear comment or document (posted only after you confirm), or the email body or the text on your clipboard. Nothing is sent without you.
 
 ## How it works
 

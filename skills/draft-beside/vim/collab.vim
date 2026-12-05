@@ -33,7 +33,8 @@ let s:retries = 0
 
 let s:dests = {
       \ 'slack': ['SLACK', '#c49bd6'], 'linear': ['LINEAR COMMENT', '#8f9bf2'],
-      \ 'linear-doc': ['LINEAR DOC', '#8f9bf2'], 'email': ['EMAIL', '#ef8a80']}
+      \ 'linear-doc': ['LINEAR DOC', '#8f9bf2'], 'email': ['EMAIL', '#ef8a80'],
+      \ 'text': ['TEXT', '#b0b4bc']}
 
 function! s:Name() abort
   return expand('%:t:r')
@@ -155,7 +156,8 @@ endfunction
 " prints two U+10EEEE placeholder cells whose foreground colour is the image id,
 " and the terminal paints the logo over them, so vim redraws never disturb it.
 let s:logos = {'slack': ['slack.png', 0x4c0001], 'linear': ['linear.png', 0x4c0002],
-      \ 'linear-doc': ['linear.png', 0x4c0002], 'email': ['gmail.png', 0x4c0003]}
+      \ 'linear-doc': ['linear.png', 0x4c0002], 'email': ['gmail.png', 0x4c0003],
+      \ 'text': ['text.png', 0x4c0004]}
 let s:logo_sent = 0
 
 function! s:LogoCells(...) abort

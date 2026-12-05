@@ -15,6 +15,7 @@ M.dests = {
   linear = { 'LINEAR COMMENT', '#8f9bf2' },
   ['linear-doc'] = { 'LINEAR DOC', '#8f9bf2' },
   email = { 'EMAIL', '#ef8a80' },
+  text = { 'TEXT', '#b0b4bc' },
 }
 
 function M.valid()
