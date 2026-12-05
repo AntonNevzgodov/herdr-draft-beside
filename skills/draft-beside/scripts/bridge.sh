@@ -21,6 +21,13 @@ cmd="${1:?usage: bridge.sh send|watch <agent-pane> ...}"
 pane="${2:?usage: bridge.sh send|watch <agent-pane> ...}"
 herdr="$(command -v herdr || echo "${HERDR_BIN_PATH:-herdr}")"
 
+# A string field of herdr's reply, which is one line of JSON. Read without jq,
+# because the setup screen sends through here before jq is installed. A match
+# can't start inside another string, where every quote is escaped.
+field() {
+  sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" <<<"$2"
+}
+
 fail() {
   local code="$1" message="$2"
   echo "$code: $message" >&2
@@ -37,15 +44,17 @@ case "$cmd" in
     message="${3:?usage: bridge.sh send <agent-pane> <message>}"
     # Checked before sending: a prompt must never be typed into a dialog
     got="$("$herdr" agent get "$pane" 2>&1)"
-    code="$(jq -r '.error.code // empty' <<<"$got" 2>/dev/null)"
-    [[ -z "$code" ]] || fail "$code" "$(jq -r '.error.message' <<<"$got")"
-    [[ "$(jq -r '.result.agent.agent_status' <<<"$got")" != blocked ]] ||
+    code="$(field code "$got")"
+    [[ -z "$code" ]] || fail "$code" "$(field message "$got")"
+    [[ "$(field agent_status "$got")" != blocked ]] ||
       fail agent_blocked "Claude is waiting on a prompt in its pane"
-    [[ "$(jq -r '.result.agent.launch_pending // empty' <<<"$got")" == "" ]] ||
+    # Present (and neither null nor false) only while the agent starts up
+    if [[ "$got" == *'"launch_pending":'* && "$got" != *'"launch_pending":null'* && "$got" != *'"launch_pending":false'* ]]; then
       fail agent_not_ready "Claude is still starting"
+    fi
     out="$("$herdr" agent prompt "$pane" "$message" 2>&1)" && exit 0
-    code="$(jq -r '.error.code // empty' <<<"$out" 2>/dev/null)"
-    fail "${code:-error}" "$(jq -r '.error.message // empty' <<<"$out" 2>/dev/null || echo "$out")"
+    code="$(field code "$out")" detail="$(field message "$out")"
+    fail "${code:-error}" "${detail:-$out}"
     ;;
   watch)
     # Each wait returns as soon as the status is any other than the last one
@@ -64,7 +73,7 @@ case "$cmd" in
       child=$!
       wait "$child"
       child=""
-      status="$(jq -r '.result.agent.agent_status // empty' "$out" 2>/dev/null)"
+      status="$(field agent_status "$(cat "$out")")"
       if [[ -z "$status" ]]; then
         sleep 2
         continue

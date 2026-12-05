@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Runs in a new draft pane: shows the destination's icon, name and
 # "Loading…" while Neovim starts, then becomes the editor (exec), so quitting
-# the editor closes the pane. Without Neovim 0.12 or newer it offers to ask
-# Claude to install it (Enter) or to cancel (Esc). open-draft.sh starts it
-# with DRAFT_FILE and DRAFT_AGENT_PANE in the environment.
+# the editor closes the pane. Without jq or Neovim 0.12 or newer it offers to
+# ask Claude to install them (Enter) or to cancel (Esc). open-draft.sh starts
+# it with DRAFT_FILE and DRAFT_AGENT_PANE in the environment.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -44,14 +44,21 @@ rgb() {
   printf '%d;%d;%d' "0x${hex:0:2}" "0x${hex:2:2}" "0x${hex:4:2}"
 }
 
-# The destination's label, colour and icon (assets/destinations.json)
 name="$(basename "$file" .md)"
-IFS=$'\t' read -r label color icon id < <(jq -r --arg d "${name%% *}" \
-  '.[$d] // empty | [.label, .color, .icon, .image_id] | @tsv' "$root/assets/destinations.json" 2>/dev/null)
-label="${label:-DRAFT}" color="${color:-#b0b4bc}"
-png="$root/assets/logos/overrides/${icon:-none}"
-[[ -f "$png" ]] || png="$root/assets/logos/${icon:-none}"
-sent=0
+label="" color="#b0b4bc" png="" id="" sent=0 loaded=0
+
+# The destination's label, colour and icon (assets/destinations.json). Until
+# jq is there the header is just "DRAFT-BESIDE".
+load_destination() {
+  local icon=""
+  ((!loaded)) && command -v jq >/dev/null || return 0
+  loaded=1
+  IFS=$'\t' read -r label color icon id < <(jq -r --arg d "${name%% *}" \
+    '.[$d] // empty | [.label, .color, .icon, .image_id] | @tsv' "$root/assets/destinations.json" 2>/dev/null)
+  label="${label:-DRAFT}" color="${color:-#b0b4bc}"
+  png="$root/assets/logos/overrides/${icon:-none}"
+  [[ -f "$png" ]] || png="$root/assets/logos/${icon:-none}"
+}
 
 # Text widths below count characters, which needs a UTF-8 locale
 [[ "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" == *UTF-8* ]] || export LC_CTYPE=en_US.UTF-8
@@ -68,6 +75,10 @@ add() {
 # "DRAFT-BESIDE · [icon] LABEL"; without the prefix when the pane is narrow
 header() {
   local brand="DRAFT-BESIDE · " cells="   " glyph=""
+  if [[ -z "$label" ]]; then
+    add "DRAFT-BESIDE" "$(printf '\e[%sm%s\e[0m' "$WHITE" "DRAFT-BESIDE")"
+    return
+  fi
   if [[ -f "$png" ]]; then
     ((sent)) || send_image "$png" "$id"
     sent=1
@@ -133,7 +144,7 @@ hints() {
   done
 }
 
-state=loading found="" error=""
+state=loading needs="" action="" asked="" error=""
 
 render() {
   read -r rows cols < <(stty size 2>/dev/null) || true
@@ -144,14 +155,14 @@ render() {
   case "$state" in
     loading) message "$DIM" "Loading…" ;;
     ask)
-      message "$WHITE" "Neovim 0.12 or newer is needed ($([[ -n "$found" ]] && echo "found $found" || echo "not installed"))"
+      message "$WHITE" "This draft needs $needs"
       add "" ""
-      if [[ -n "$agent" ]]; then hints Enter "ask Claude to install it" Esc cancel; else hints Esc close; fi
+      if [[ -n "$agent" ]]; then hints Enter "ask Claude to $action" Esc cancel; else hints Esc close; fi
       ;;
     waiting)
-      message "$WHITE" "Asked Claude to install Neovim"
+      message "$WHITE" "Asked Claude to $asked"
       add "" ""
-      hints "" "Waiting for it…" Esc cancel
+      hints "" "Waiting…" Esc cancel
       ;;
     failed)
       message "$WHITE" "Couldn't reach Claude: $error"
@@ -216,10 +227,25 @@ read_key() {
   return "$rc"
 }
 
-# Neovim is missing or too old: Enter asks Claude to install it, then the
-# screen waits and starts the editor once it's there (checked every 2 s);
-# Esc closes the pane
-need_nvim() {
+# What the draft still needs, in `needs` ("jq and Neovim 0.12 or newer (found
+# 0.10.4)", empty when nothing), and what Enter asks Claude to do, in `action`
+check() {
+  local found nvim=""
+  found="$(nvim_version)"
+  fresh "$found" || nvim="Neovim 0.12 or newer ($([[ -n "$found" ]] && echo "found $found" || echo "not installed"))"
+  needs="$nvim" action="install it"
+  if ! command -v jq >/dev/null; then
+    needs="jq${nvim:+ and $nvim}"
+    [[ -z "$nvim" ]] || action="install them"
+  elif [[ -n "$found" ]]; then
+    action="upgrade it"
+  fi
+}
+
+# Something is missing: Enter asks Claude to install it, then the screen waits
+# and starts the editor once all is there (checked every 2 s); Esc closes the
+# pane
+setup() {
   keyfile="$(mktemp)"
   trap 'rm -f "$keyfile"' EXIT
   trap 'resized=1' WINCH
@@ -228,10 +254,17 @@ need_nvim() {
   while :; do
     if [[ "$state" == waiting ]]; then
       if ! read_key 2; then
-        if fresh "$(nvim_version)"; then
+        local before="$needs"
+        check
+        if [[ -z "$needs" ]]; then
           rm -f "$keyfile"
           trap - EXIT WINCH
           return 0
+        fi
+        # One of them arrived: the header can show the destination now
+        if [[ "$needs" != "$before" ]]; then
+          load_destination
+          render
         fi
         continue
       fi
@@ -242,8 +275,8 @@ need_nvim() {
       $'\e') exit 0 ;;
       '')
         [[ -n "$agent" && "$state" != waiting ]] || continue
-        if error="$("$root/scripts/bridge.sh" send "$agent" "[draft] setup \"$name\": Neovim 0.12 or newer is needed ($([[ -n "$found" ]] && echo "found $found" || echo "not installed")) to open this draft. Install or upgrade it; the draft opens by itself once it's there." 2>&1)"; then
-          state=waiting
+        if error="$("$root/scripts/bridge.sh" send "$agent" "[draft] setup \"$name\": the draft's pane needs $needs. Install or upgrade what's missing; the draft opens by itself once it's all there." 2>&1)"; then
+          state=waiting asked="$action"
         else
           state=failed error="${error#*: }"
         fi
@@ -253,8 +286,9 @@ need_nvim() {
   done
 }
 
-found="$(nvim_version)"
-fresh "$found" || need_nvim
+load_destination
+check
+[[ -z "$needs" ]] || setup
 state=loading
 render
 

@@ -8,6 +8,9 @@
 set -euo pipefail
 
 event="${1:?usage: draft-reply.sh prompt|tool|stop}"
+
+# Drafts can't open before jq is installed (their pane asks for it first)
+command -v jq >/dev/null || exit 0
 dir="${CLAUDE_PLUGIN_DATA:-${TMPDIR:-/tmp}/draft-beside}/pending"
 
 # Tool and stop hooks run in every session; leave at once when nothing waits
