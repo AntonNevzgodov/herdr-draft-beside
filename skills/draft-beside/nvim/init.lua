@@ -25,6 +25,9 @@ vim.cmd.colorscheme('vim')
 vim.o.wrap = true
 vim.o.linebreak = true
 vim.o.breakindent = true
+-- Scrolling moves by screen rows, so a long wrapped line scrolls through
+-- row by row rather than all at once
+vim.o.smoothscroll = true
 vim.o.mouse = 'a'
 vim.o.mousemodel = 'extend'
 vim.o.autoread = true
