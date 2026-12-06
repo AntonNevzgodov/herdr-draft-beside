@@ -27,11 +27,11 @@ local sent = {}
 claude.send = function(msg)
   sent[#sent + 1] = msg
 end
-local preview = require('draft_beside.preview')
-local real_toggle = preview.toggle
-local previews = 0
-preview.toggle = function()
-  previews = previews + 1
+local rich = require('draft_beside.rich')
+local real_toggle = rich.toggle
+local toggles = 0
+rich.toggle = function()
+  toggles = toggles + 1
 end
 -- First poll notes the reply file's state
 claude.poll()
@@ -139,7 +139,7 @@ end
 
 T.before_each = function()
   sent = {}
-  previews = 0
+  toggles = 0
   if api.nvim_get_current_win() ~= draft_win then
     api.nvim_set_current_win(draft_win)
   end
@@ -210,18 +210,18 @@ T.test('Ctrl+Q autosaves then quits, typing and selecting', function()
   T.eq({}, sent, 'messages')
 end)
 
--- ── Ctrl+P ─────────────────────────────────────────────────────────────────
-T.test('Ctrl+P typing toggles the preview', function()
+-- ── Option+M ───────────────────────────────────────────────────────────────
+T.test('Option+M typing switches between rich and text mode', function()
   T.set('ab|c')
-  T.press('<C-p>')
+  T.press('<M-m>')
   T.expect('ab|c')
-  T.eq(1, previews, 'toggles')
+  T.eq(1, toggles, 'switches')
 end)
-T.test('Ctrl+P selecting toggles the preview and keeps the selection', function()
+T.test('Option+M selecting switches modes and keeps the selection', function()
   T.set('a[bc>d')
-  T.press('<C-p>')
+  T.press('<M-m>')
   T.expect('a[bc>d')
-  T.eq(1, previews, 'toggles')
+  T.eq(1, toggles, 'switches')
 end)
 
 -- ── Option+Enter: note and ask ─────────────────────────────────────────────
@@ -314,18 +314,18 @@ T.test('app keys do nothing inside the ask box', function()
   T.set('ab|c')
   T.press('<M-CR>')
   T.type('abc')
-  T.press('<M-CR><M-S-CR><M-r><C-s><C-p><C-f><M-x><D-s><D-f><D-k><D-S-k>')
+  T.press('<M-CR><M-S-CR><M-r><C-s><M-m><C-f><M-x><D-s><D-f><D-k><D-S-k>')
   T.expect('abc|')
   T.eq(1, #boxes(), 'boxes')
   T.eq({}, sent, 'messages')
-  T.eq(0, previews, 'preview toggles')
+  T.eq(0, toggles, 'mode switches')
   T.press('<D-g><F3><D-S-g><D-G><S-F3>')
   T.expect('abc|')
-  T.press('<S-Left><M-CR><M-S-CR><M-r><C-s><C-p><D-f><C-f><D-g><F3><D-S-g><S-F3>')
+  T.press('<S-Left><M-CR><M-S-CR><M-r><C-s><M-m><D-f><C-f><D-g><F3><D-S-g><S-F3>')
   T.expect('ab<c]')
   T.eq(1, #boxes(), 'boxes')
   T.eq({}, sent, 'messages')
-  T.eq(0, previews, 'preview toggles')
+  T.eq(0, toggles, 'mode switches')
 end)
 T.test('typing keys work in the ask box', function()
   T.set('|')
@@ -443,13 +443,13 @@ T.test('draft keys do nothing in the find box', function()
   T.set('one |two')
   T.press('<D-f>')
   T.type('two')
-  T.press('<M-CR><M-S-CR><M-r><C-s><D-s><C-p>')
+  T.press('<M-CR><M-S-CR><M-r><C-s><D-s><M-m>')
   T.eq(true, find.is_open(), 'find box open')
   T.eq(find.buf(), api.nvim_get_current_buf(), 'find box focused')
   T.expect('two|')
   T.eq({}, boxes(), 'Claude boxes')
   T.eq({}, sent, 'messages')
-  T.eq(0, previews, 'preview toggles')
+  T.eq(0, toggles, 'mode switches')
   T.press('<CR>')
   in_draft()
   T.expect('one [two>')
@@ -479,17 +479,21 @@ T.test('Cmd+F closes the reply box like any typed key and opens find', function(
   T.eq({}, boxes(), 'Claude boxes')
   T.eq(true, find.is_open(), 'find box open')
 end)
-T.test('the find box uses the Claude box colours', function()
+-- The destination's colour: this draft is a Slack one
+local SLACK = tonumber(d.dests.slack[2]:sub(2), 16)
+
+T.test("the find box uses the destination's colour", function()
   T.set('ab|')
   T.press('<D-f>')
   T.eq('NormalFloat:ModelessFindText,FloatBorder:ModelessFindBorder,FloatTitle:ModelessFindTitle',
     vim.wo.winhighlight, 'winhighlight')
-  T.eq('DraftBesideBox', api.nvim_get_hl(0, { name = 'ModelessFindBorder' }).link, 'border')
-  T.eq('DraftBesideBoxText', api.nvim_get_hl(0, { name = 'ModelessFindText' }).link, 'text')
+  T.eq(SLACK, api.nvim_get_hl(0, { name = 'ModelessFindBorder' }).fg, 'border')
+  T.eq(SLACK, api.nvim_get_hl(0, { name = 'ModelessFindTitle' }).fg, 'title')
+  T.eq(0xe0e2ea, api.nvim_get_hl(0, { name = 'ModelessFindText' }).fg, 'text')
 end)
 
-T.test('the current match is drawn in Claude orange, unlike the other matches', function()
-  T.eq(0xd77757, api.nvim_get_hl(0, { name = 'ModelessFindCurrent' }).bg, 'current match colour')
+T.test("the current match is drawn in the destination's colour, unlike the other matches", function()
+  T.eq(SLACK, api.nvim_get_hl(0, { name = 'ModelessFindCurrent' }).bg, 'current match colour')
   T.set('beta |x beta y beta')
   T.press('<D-f>beta')
   vim.cmd.redraw()
@@ -1156,14 +1160,14 @@ T.test('github, commit, prompt and notion destinations: label, icon, Markdown', 
   end
 end)
 
--- ── the preview (vendored render-markdown.nvim) ────────────────────────────
+-- ── rich mode (vendored render-markdown.nvim) ──────────────────────────────
 local rm_ns = api.nvim_create_namespace('render-markdown.nvim')
-local slack_ns = api.nvim_create_namespace('draft_beside_slack')
+local mrkdwn_ns = api.nvim_create_namespace('draft_beside_mrkdwn')
 
 -- Runs fn with the real toggle on this draft: a Slack draft, or one taken as
--- `as` ('markdown', 'email'). Afterwards the preview is off and the draft's
+-- `as` ('markdown', 'email'). Afterwards rich mode is off and the draft's
 -- look restored.
-local function with_preview(as, fn)
+local function with_rich(as, fn)
   local real_markdown, real_dest = d.markdown, d.dest
   if as == 'markdown' then
     d.markdown = function()
@@ -1175,8 +1179,8 @@ local function with_preview(as, fn)
     end
   end
   local ok, err = pcall(fn)
-  if preview.on then
-    preview.set(false)
+  if rich.on then
+    rich.set(false)
   end
   d.markdown, d.dest = real_markdown, real_dest
   require('draft_beside.look').setup(d.buf)
@@ -1188,59 +1192,61 @@ local function rendered_marks()
   return #api.nvim_buf_get_extmarks(d.buf, rm_ns, 0, -1, {})
 end
 
-T.test('Preview: Markdown and Slack drafts open rendered, others raw', function()
+T.test('Rich mode: Markdown and Slack drafts open in it, others in text mode', function()
   for as, want in pairs({ markdown = true, slack = true, email = false }) do
-    with_preview(as ~= 'slack' and as or nil, function()
-      preview.start()
-      T.eq(want, preview.on, as)
+    with_rich(as ~= 'slack' and as or nil, function()
+      rich.start()
+      T.eq(want, rich.on, as)
     end)
   end
 end)
 
-T.test('Preview: Ctrl+P renders in place and switches back', function()
-  with_preview('markdown', function()
+T.test('Rich mode: Option+M switches to it in place and back to text mode', function()
+  with_rich('markdown', function()
     T.set('# Title\n\nSome `code` and **bold** text.\n\n- one\n- two|')
     real_toggle()
-    T.eq(true, preview.on, 'on')
+    T.eq(true, rich.on, 'on')
     T.eq(true, rendered_marks() > 0, 'rendered')
     T.eq(true, vim.treesitter.highlighter.active[d.buf] ~= nil, 'treesitter highlighting while rendered')
-    T.eq(true, require('draft_beside.look').header():find('◉ preview', 1, true) ~= nil, 'header marker')
+    T.eq(true, require('draft_beside.look').header():find('markdown', 1, true) ~= nil, 'header says markdown')
     T.expect('# Title\n\nSome `code` and **bold** text.\n\n- one\n- two|', 'text and cursor')
     real_toggle()
-    T.eq(false, preview.on, 'off')
+    T.eq(false, rich.on, 'off')
+    T.eq(nil, require('draft_beside.look').header():find('markdown', 1, true), 'no format in the header')
     T.eq(0, rendered_marks(), 'raw again')
     T.eq(true, vim.treesitter.highlighter.active[d.buf] == nil, 'regex syntax again')
     T.eq('markdown', vim.bo[d.buf].syntax, 'syntax')
   end)
 end)
 
-T.test('Preview: Slack drafts render like Markdown, with *text* bold and _text_ italic', function()
+T.test('Rich mode: Slack drafts render like Markdown, with *text* bold and _text_ italic', function()
   local function captures(col)
     vim.treesitter.get_parser(d.buf):parse(true)
     return vim.tbl_map(function(c)
       return c.capture
     end, vim.treesitter.get_captures_at_pos(d.buf, 0, col))
   end
-  with_preview(nil, function()
+  with_rich(nil, function()
     T.set('a *bold* and _it_ and `code`\nx|')
     real_toggle()
     T.eq(true, rendered_marks() > 0, 'rendered')
-    T.eq(slack_ns, api.nvim_get_hl_ns({ winid = draft_win }), "the Slack window's highlights")
-    T.eq(true, vim.tbl_contains(captures(3), 'slack.bold'), '*bold* captured as bold')
-    T.eq(true, vim.tbl_contains(captures(14), 'slack.italic'), '_it_ captured as italic')
-    T.eq(true, api.nvim_get_hl(slack_ns, { name = '@slack.bold' }).bold, 'bold look')
-    T.eq(true, api.nvim_get_hl(slack_ns, { name = '@slack.italic' }).italic, 'italic look')
-    T.eq(nil, api.nvim_get_hl(slack_ns, { name = '@markup.italic' }).italic, "Markdown's italic off")
+    T.eq(mrkdwn_ns, api.nvim_get_hl_ns({ winid = draft_win }), "the Slack window's highlights")
+    T.eq(true, require('draft_beside.look').header():find('mrkdwn', 1, true) ~= nil, 'header says mrkdwn')
+    T.eq(true, vim.tbl_contains(captures(3), 'mrkdwn.bold'), '*bold* captured as bold')
+    T.eq(true, vim.tbl_contains(captures(14), 'mrkdwn.italic'), '_it_ captured as italic')
+    T.eq(true, api.nvim_get_hl(mrkdwn_ns, { name = '@mrkdwn.bold' }).bold, 'bold look')
+    T.eq(true, api.nvim_get_hl(mrkdwn_ns, { name = '@mrkdwn.italic' }).italic, 'italic look')
+    T.eq(nil, api.nvim_get_hl(mrkdwn_ns, { name = '@markup.italic' }).italic, "Markdown's italic off")
     real_toggle()
     T.eq(0, api.nvim_get_hl_ns({ winid = draft_win }), 'global highlights again')
   end)
 end)
 
-T.test('Preview: nested lists as in Slack: labels by depth across kinds, text at a column per depth', function()
+T.test('Rich mode: nested lists as in Slack: labels by depth across kinds, text at a column per depth', function()
   local lines = {
     '- one', '  1. two', '  2. two', '     - three', '       1. four', '', '3. three', '4. four', '   1. a', '      1. i', '      2. ii', '', 'x',
   }
-  with_preview('markdown', function()
+  with_rich('markdown', function()
     api.nvim_buf_set_lines(d.buf, 0, -1, false, lines)
     api.nvim_win_set_cursor(draft_win, { #lines, 0 })
     real_toggle()
@@ -1274,25 +1280,25 @@ T.test('Preview: nested lists as in Slack: labels by depth across kinds, text at
   end)
 end)
 
-T.test('Preview: URLs, mentions, channels and emoji names keep their colours, outside code', function()
-  with_preview(nil, function()
+T.test('Rich mode: URLs, mentions, channels and emoji names keep their colours, outside code', function()
+  with_rich(nil, function()
     T.set('see https://x.io/a, @anton in #general :wave: `@not` mail@x.io\nx|')
     real_toggle()
     local line = api.nvim_buf_get_lines(d.buf, 0, 1, false)[1]
     local found = vim.tbl_map(function(t)
       return line:sub(t[1] + 1, t[2]) .. ' ' .. t[3]
-    end, preview.tokens(d.buf, 0, line, true))
+    end, rich.tokens(d.buf, 0, line, true))
     T.eq({
       'https://x.io/a DraftBesideUrl',
       '@anton DraftBesideMention',
       '#general DraftBesideMention',
       ':wave: DraftBesideSlackEmoji',
     }, found, 'tokens')
-    T.eq('#1d9bd1', ('#%06x'):format(api.nvim_get_hl(slack_ns, { name = 'DraftBesideMention' }).fg), "Slack's blue")
+    T.eq('#1d9bd1', ('#%06x'):format(api.nvim_get_hl(mrkdwn_ns, { name = 'DraftBesideMention' }).fg), "Slack's blue")
   end)
 end)
 
-T.test('Preview: a table row too wide for the window keeps its ⟦note⟧ with mascot, and its mention', function()
+T.test('Rich mode: a table row too wide for the window keeps its ⟦note⟧ with mascot, and its mention', function()
   -- The text of the redrawn cells' chunks carrying a highlight group
   local function chunks_with(group)
     local found = {}
@@ -1307,7 +1313,7 @@ T.test('Preview: a table row too wide for the window keeps its ⟦note⟧ with m
     end
     return found
   end
-  with_preview('markdown', function()
+  with_rich('markdown', function()
     -- Set directly: T.set reads | as the cursor
     api.nvim_buf_set_lines(d.buf, 0, -1, false,
       { '| Key | Does |', '|---|---|', '| a | ' .. string.rep('word ', 30) .. '⟦a note⟧ @anton end |', '', 'x' })

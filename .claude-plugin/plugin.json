@@ -1,6 +1,6 @@
 {
   "name": "draft-beside",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Co-write a draft live with Claude Code: you in a modeless Neovim editor in a herdr pane, Claude editing the same file beside you.",
   "author": {
     "name": "Anton Nevzgodov",

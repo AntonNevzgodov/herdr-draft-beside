@@ -4,9 +4,9 @@
 -- match is highlighted, the current one (the first from where find started)
 -- stands out and is scrolled into view, and the title counts "3/7".
 -- Enter selects the current match (typing replaces it, ←/→ drop it); Esc
--- puts everything back. Cmd+G / Cmd+Shift+G (also F3 / Shift+F3, and ↓ / ↑
--- and Shift+Enter backwards in the box) step through the matches, wrapping
--- around the buffer's ends.
+-- puts everything back. ↓ / ↑ (and Shift+Enter backwards) in the box, and
+-- F3 / Shift+F3 anywhere, step through the matches, wrapping around the
+-- buffer's ends.
 -- The highlights stay while walking through matches and go on Esc while
 -- typing or with the next edit.
 local M = {}
@@ -226,7 +226,7 @@ function M.cancel()
   restore(b)
 end
 
--- Cmd+G / Cmd+Shift+G in the box: the next / previous match becomes current
+-- ↓ / ↑ in the box: the next / previous match becomes current
 function M.box_step(forward)
   local b = box
   if not b then
@@ -272,8 +272,8 @@ local function map_box_keys(buf)
   m.map(vim.list_extend({
     { desc = 'Enter: select the match', lhs = '<CR>', typing = accept, selecting = accept },
     { desc = 'Esc: cancel find', lhs = { '<Esc>', '<C-c>' }, typing = cancel, selecting = cancel },
-    { desc = 'next match', lhs = { '<D-g>', '<F3>', '<Down>' }, typing = next, selecting = next },
-    { desc = 'previous match', lhs = { '<D-S-g>', '<D-G>', '<S-F3>', '<Up>', '<S-CR>' }, typing = prev,
+    { desc = 'next match', lhs = { '<F3>', '<Down>' }, typing = next, selecting = next },
+    { desc = 'previous match', lhs = { '<S-F3>', '<Up>', '<S-CR>' }, typing = prev,
       selecting = prev },
     { desc = 'Cmd+F: select the text', lhs = { '<C-f>', '<D-f>' }, typing = M.select_all, selecting = M.select_all },
     { desc = 'Ctrl+S (find box)', lhs = { '<C-s>', '<D-s>' }, typing = NOP, selecting = NOP },
@@ -320,14 +320,14 @@ function M.open()
   api.nvim_win_set_cursor(b.win, { 1, #text })
   vim.cmd('startinsert!')
   -- A term taken from the selection starts selected: typing replaces it,
-  -- Enter or Cmd+G use it as it is
+  -- Enter or ↓ use it as it is
   if text ~= '' then
     select({ 1, 0, #text })
   end
 end
 
 -- ── outside the box ────────────────────────────────────────────────────────
--- Cmd+G / Cmd+Shift+G: selects the next / previous match after the cursor
+-- F3 / Shift+F3: selects the next / previous match after the cursor
 -- or the selection's start and says which it is; without a term yet, the box
 function M.step(forward)
   if not M.term then

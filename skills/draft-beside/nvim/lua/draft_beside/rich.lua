@@ -1,14 +1,14 @@
--- The rendered view: the draft's own window shows its text formatted, so
--- scroll and cursor stay where they are. Markdown and Slack drafts open
--- rendered; Ctrl+P switches between the rendered and the raw view.
+-- Rich mode: the draft's own window shows its text formatted, so scroll and
+-- cursor stay where they are; text mode shows the plain text. Markdown and
+-- Slack (mrkdwn) drafts open in rich mode; Option+M switches modes.
 --
 -- render-markdown.nvim draws it. The plugin is vendored (nvim/vendor, see
 -- VENDORED.md there): the config below and the colours in look.lua use its
 -- option and highlight names, and we changed it in a few places (listed in
--- VENDORED.md) for the draft's ⟦notes⟧, mentions and lists. Slack's mrkdwn is Markdown except that
--- *text* is bold, not italic: queries/markdown_inline/highlights.scm tells
--- *text* from _text_, and a Slack draft's window styles them through its own
--- highlight namespace.
+-- VENDORED.md) for the draft's ⟦notes⟧, mentions and lists. Slack's mrkdwn
+-- is Markdown except that *text* is bold, not italic:
+-- queries/markdown_inline/highlights.scm tells *text* from _text_, and a
+-- Slack draft's window styles them through its own highlight namespace.
 local d = require('draft_beside.draft')
 local notes = require('draft_beside.notes')
 
@@ -98,16 +98,16 @@ local CONFIG = {
 
 -- A Slack draft's window: *bold* and _italic_ (the query's captures) with
 -- Markdown's italic off, and Slack's blue for mentions, channels and links
-local slack_ns = vim.api.nvim_create_namespace('draft_beside_slack')
-vim.api.nvim_set_hl(slack_ns, '@markup.italic', { italic = false })
-vim.api.nvim_set_hl(slack_ns, '@slack.bold', { bold = true })
-vim.api.nvim_set_hl(slack_ns, '@slack.italic', { italic = true })
-vim.api.nvim_set_hl(slack_ns, 'DraftBesideMention', { fg = '#1d9bd1', bg = '#1b2b36' })
-vim.api.nvim_set_hl(slack_ns, 'DraftBesideUrl', { fg = '#1d9bd1', underline = true })
+local mrkdwn_ns = vim.api.nvim_create_namespace('draft_beside_mrkdwn')
+vim.api.nvim_set_hl(mrkdwn_ns, '@markup.italic', { italic = false })
+vim.api.nvim_set_hl(mrkdwn_ns, '@mrkdwn.bold', { bold = true })
+vim.api.nvim_set_hl(mrkdwn_ns, '@mrkdwn.italic', { italic = true })
+vim.api.nvim_set_hl(mrkdwn_ns, 'DraftBesideMention', { fg = '#1d9bd1', bg = '#1b2b36' })
+vim.api.nvim_set_hl(mrkdwn_ns, 'DraftBesideUrl', { fg = '#1d9bd1', underline = true })
 
 -- ── tokens: URLs, mentions, channels, emoji names ──────────────────────────
--- The raw view colours them with regex syntax (look.lua), which the rendered
--- view turns off; here they are found again, outside code.
+-- Text mode colours them with regex syntax (look.lua), which rich mode turns
+-- off; here they are found again, outside code.
 local CODE = { code_span = true, fenced_code_block = true, indented_code_block = true }
 
 local function in_code(buf, row, col)
@@ -124,7 +124,7 @@ local function in_code(buf, row, col)
 end
 
 -- A line's tokens as { from, to, group } (byte columns from 0, end exclusive)
-function M.tokens(buf, row, line, slack)
+function M.tokens(buf, row, line, mrkdwn)
   local found = {}
   local function add(from, to, group)
     if not in_code(buf, row, from) then
@@ -143,7 +143,7 @@ function M.tokens(buf, row, line, slack)
       add(from - 1, to - 1, 'DraftBesideMention')
     end
   end
-  if slack then
+  if mrkdwn then
     for from, to in line:gmatch('()#[%w._-]+()') do
       if word(from) then
         add(from - 1, to - 1, 'DraftBesideMention')
@@ -163,7 +163,7 @@ vim.api.nvim_set_decoration_provider(tokens_ns, {
   end,
   on_line = function(_, _, buf, row)
     local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
-    for _, t in ipairs(M.tokens(buf, row, line, M.kind() == 'slack')) do
+    for _, t in ipairs(M.tokens(buf, row, line, M.kind() == 'mrkdwn')) do
       vim.api.nvim_buf_set_extmark(buf, tokens_ns, row, t[1],
         { end_col = t[2], hl_group = t[3], priority = 150, ephemeral = true })
     end
@@ -178,9 +178,9 @@ local function extra_highlights(buf, add)
   if buf ~= d.buf then
     return
   end
-  local slack = M.kind() == 'slack'
+  local mrkdwn = M.kind() == 'mrkdwn'
   for row, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-    for _, t in ipairs(M.tokens(buf, row - 1, line, slack)) do
+    for _, t in ipairs(M.tokens(buf, row - 1, line, mrkdwn)) do
       add(row - 1, t[1], t[2], t[3])
     end
   end
@@ -217,7 +217,7 @@ local function load()
     vim.cmd.runtime('plugin/render-markdown.lua')
   end)
   if not ok then
-    d.warn('Preview failed to load: ' .. tostring(err))
+    d.warn('Rich mode failed to load: ' .. tostring(err))
     return nil
   end
   plugin = require('render-markdown')
@@ -226,17 +226,18 @@ local function load()
   return plugin
 end
 
--- How the draft renders: 'markdown', 'slack', or nil for plain text
+-- The draft's format in rich mode: 'markdown', 'mrkdwn' (Slack), or nil for
+-- drafts that only have text mode. The header shows it while rich mode is on.
 function M.kind()
   if d.markdown() then
     return 'markdown'
   elseif d.dest() == 'slack' then
-    return 'slack'
+    return 'mrkdwn'
   end
 end
 
--- look.setup switches the buffer between treesitter (rendered) and Vim's
--- regex syntax (raw) by M.on
+-- look.setup switches the buffer between treesitter (rich mode) and Vim's
+-- regex syntax (text mode) by M.on
 function M.set(on)
   local kind = M.kind()
   if not kind or not load() then
@@ -247,7 +248,7 @@ function M.set(on)
   vim.api.nvim_buf_call(d.buf, function()
     plugin.set_buf(on)
   end)
-  local ns = on and kind == 'slack' and slack_ns or 0
+  local ns = on and kind == 'mrkdwn' and mrkdwn_ns or 0
   for _, win in ipairs(d.wins()) do
     vim.api.nvim_win_set_hl_ns(win, ns)
   end
@@ -262,7 +263,7 @@ end
 
 function M.toggle()
   if not M.kind() then
-    d.warn('Preview is for Markdown and Slack drafts')
+    d.warn('Rich mode is for Markdown and Slack drafts')
     return
   end
   M.set(not M.on)

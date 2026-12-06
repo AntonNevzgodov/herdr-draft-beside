@@ -34,11 +34,11 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 1. Write the initial content (or nothing) to `<scratchpad>/<file name>`.
 2. Run `"${CLAUDE_SKILL_DIR}/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. A missing jq or Neovim is handled in the pane itself.
 3. With several drafts open, say which pane holds which.
-4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to Claude, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = raw text / rendered view (Markdown and Slack drafts).
+4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to Claude, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Option+M` = rich / text mode (Markdown and Slack drafts).
 
 If the user asks for the services' real icons or logos, say it downloads their site icons onto this machine, and after a yes run `"${CLAUDE_SKILL_DIR}/scripts/fetch-icons.sh"` (`--remove` restores the generic icons). Likewise for the mascot: if the user asks for it, say it downloads the Claude emoji from slackmojis.com onto this machine (needs ImageMagick), and after a yes run `"${CLAUDE_SKILL_DIR}/scripts/fetch-mascot.sh"` (`--remove` deletes it). Open drafts show either once reopened.
 
-Markdown drafts (Linear, GitHub, Notion, prompt) and Slack drafts open in a rendered view of the text, and `Ctrl+P` switches between it and the raw text, in place; the file doesn't change, and Claude's edits show in either view.
+Markdown drafts (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode, the text formatted in place (the editor's header says `markdown` or `mrkdwn`); `Option+M` switches to text mode, the plain text, and back. The file doesn't change, and Claude's edits show in either mode.
 
 ## Messages from the editor
 

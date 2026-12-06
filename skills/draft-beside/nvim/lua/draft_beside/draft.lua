@@ -32,7 +32,7 @@ function M.load()
   end
 end
 
--- Markdown destinations get Markdown highlighting and the preview
+-- Markdown destinations get Markdown highlighting and rich mode
 function M.markdown(dest)
   local v = spec[dest or M.dest()]
   return v ~= nil and v.markdown == true

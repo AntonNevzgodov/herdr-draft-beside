@@ -5,8 +5,7 @@
 -- <C-u>, Cmd+Shift+←/→ as <S-D-Left>/<S-D-Right>, and Cmd+letter keys
 -- Ghostty doesn't take for itself as <D-c>, <D-z>… The Ctrl and Cmd
 -- versions of copy, cut, paste, undo, redo, save and find are the same key.
--- Find's next / previous match is Cmd+G / Cmd+Shift+G, with F3 / Shift+F3
--- for when the terminal keeps Cmd+G for itself.
+-- Find's next / previous match is F3 / Shift+F3 (↓ / ↑ in the find box).
 return function()
   local m = require('modeless')
   local edit = require('modeless.edit')
@@ -139,8 +138,8 @@ return function()
       selecting = '<Cmd>silent write<CR>', normal = '<Cmd>silent write<CR>' },
     { desc = 'Ctrl+Q quit', lhs = '<C-q>', typing = cmd(m.quit), selecting = cmd(m.quit), normal = cmd(m.quit) },
     { desc = 'Ctrl+F / Cmd+F find', lhs = { '<C-f>', '<D-f>' }, typing = open_find, selecting = open_find_on_selection },
-    entry({ desc = 'Cmd+G / F3 next match', lhs = { '<D-g>', '<F3>' } }, find_step(true)),
-    entry({ desc = 'Cmd+Shift+G / Shift+F3 previous match', lhs = { '<D-S-g>', '<D-G>', '<S-F3>' } }, find_step(false)),
+    entry({ desc = 'F3 next match', lhs = '<F3>' }, find_step(true)),
+    entry({ desc = 'Shift+F3 previous match', lhs = '<S-F3>' }, find_step(false)),
     -- One normal-mode command; on a selection, one Visual-mode command on it
     { desc = 'Ctrl+O', lhs = '<C-o>', typing = NATIVE, selecting = NATIVE },
   })

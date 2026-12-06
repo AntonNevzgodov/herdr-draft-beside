@@ -98,7 +98,7 @@ end
 -- ── rendering ──────────────────────────────────────────────────────────────
 -- The mascot's still idle frame as placeholder cells, or ✻ without images.
 -- Placeholder cells carry the image id as their 24-bit foreground and no
--- other attributes. The preview draws it too, in table cells it redraws.
+-- other attributes. Rich mode draws it too, in table cells it redraws.
 function M.marker()
   local m = box.mascot_still('idle')
   if not m then
@@ -186,8 +186,8 @@ local rendered = {}
 
 -- How the notes look: { row, col, end_row, end_col, group } ranges (rows and
 -- byte columns from 0, end exclusive), and the { row, col } before each note
--- where the mascot goes. render draws them as extmarks; the rendered view
--- (preview.lua) hands them to render-markdown for the table cells it redraws.
+-- where the mascot goes. render draws them as extmarks; rich mode (rich.lua)
+-- hands them to render-markdown for the table cells it redraws.
 function M.marks(buf)
   local c = M.get(buf)
   local spans, mascots = {}, {}

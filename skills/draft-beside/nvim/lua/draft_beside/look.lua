@@ -124,18 +124,18 @@ function M.setup(buf)
   for _, win in ipairs(d.wins()) do
     vim.wo[win].number = dest == 'linear-doc' or dest == 'notion'
   end
-  local rendered = require('draft_beside.preview').on
+  local rich = require('draft_beside.rich').on
   vim.api.nvim_buf_call(buf, function()
-    -- The rendered view: treesitter, whose highlighting render-markdown.nvim
-    -- conceals inline markup through
-    if rendered then
+    -- Rich mode: treesitter, whose highlighting render-markdown.nvim conceals
+    -- inline markup through
+    if rich then
       if vim.bo.filetype ~= 'markdown' then
         vim.bo.filetype = 'markdown'
       end
       pcall(vim.treesitter.start, buf, 'markdown')
       return
     end
-    -- The raw view: Vim's regex syntax, so the custom matches below apply
+    -- Text mode: Vim's regex syntax, so the custom matches below apply
     pcall(vim.treesitter.stop, buf)
     if d.markdown(dest) then
       if vim.bo.filetype ~= 'markdown' then
@@ -175,6 +175,13 @@ function M.setup(buf)
   vim.api.nvim_set_hl(0, 'Visual', { bg = '#2f4a63' })
   -- Header and status line are transparent
   vim.cmd('hi DraftBesideHead cterm=bold gui=bold guifg=' .. color .. ' guibg=NONE')
+  -- The find box is the editor's own, so it takes the destination's colour
+  -- like the header; Claude's boxes keep theirs
+  vim.api.nvim_set_hl(0, 'ModelessFindBorder', { fg = color })
+  vim.api.nvim_set_hl(0, 'ModelessFindTitle', { fg = color })
+  vim.api.nvim_set_hl(0, 'ModelessFindText', { fg = '#e0e2ea' })
+  vim.api.nvim_set_hl(0, 'ModelessFindCount', { link = 'DraftBesideHeadDim' })
+  vim.api.nvim_set_hl(0, 'ModelessFindCurrent', { fg = '#1c1c1c', bg = color })
   local _, id = d.icon(dest)
   if id then
     vim.cmd(('hi DraftBesideLogo cterm=NONE gui=NONE guifg=#%06x guibg=NONE'):format(id))
@@ -204,13 +211,7 @@ function M.setup(buf)
     hi! link DraftBesideNoteBracket DraftBesideBox
     hi DraftBesideBox cterm=NONE gui=NONE guifg=#d77757 guibg=NONE
     hi DraftBesideBoxText cterm=NONE gui=NONE guifg=#eb9f7f guibg=NONE
-    " The editor's find box joins the Claude box family
-    hi! link ModelessFindBorder DraftBesideBox
-    hi! link ModelessFindTitle DraftBesideBox
-    hi! link ModelessFindText DraftBesideBoxText
-    hi! link ModelessFindCount DraftBesideHeadDim
-    hi ModelessFindCurrent cterm=NONE gui=NONE guifg=#1c1c1c guibg=#d77757
-    " The rendered view (render-markdown.nvim on treesitter's highlighting),
+    " Rich mode (render-markdown.nvim on treesitter's highlighting),
     " with no orange: that is Claude's
     hi @markup.heading cterm=bold gui=bold guifg=#e0e2ea
     hi @markup.strong cterm=bold gui=bold
@@ -268,8 +269,10 @@ function M.header()
   end
   local text = #parts == 2 and ('%#DraftBesideHeadText#' .. parts[1] .. dot .. parts[2])
     or ('%#DraftBesideHeadText#' .. table.concat(parts, ' '))
+  -- On the right, the format rich mode shows: markdown or mrkdwn
+  local rich = require('draft_beside.rich')
   return '%#DraftBesideHead# ' .. icon .. label .. (#parts == 0 and '' or dot .. text)
-    .. '%<%=%#DraftBesideHead#' .. (require('draft_beside.preview').on and '◉ preview ' or '')
+    .. '%<%=%#DraftBesideHead#' .. (rich.on and rich.kind() .. ' ' or '')
 end
 
 function M.status()
@@ -277,7 +280,9 @@ function M.status()
   if d.valid() then
     chars = vim.fn.strchars(table.concat(vim.api.nvim_buf_get_lines(d.buf, 0, -1, false), '\n'))
   end
-  local keys = '⌥⏎ claude  ⇧⌥⏎ note  ⌥R reply  ' .. (require('draft_beside.preview').kind() and '^P preview  ' or '') .. '^S look '
+  local rich = require('draft_beside.rich')
+  local mode = rich.kind() and ('⌥M ' .. (rich.on and 'text' or 'rich') .. '  ') or ''
+  local keys = '⌥⏎ claude  ⇧⌥⏎ note  ⌥R reply  ' .. mode .. '^S look '
   local width = vim.api.nvim_win_get_width(vim.g.statusline_winid or 0)
   local hints = width >= vim.fn.strdisplaywidth(keys) + 20 and keys or ''
   -- The fill between the parts is the 'stl' fillchar, so the line reads as a border

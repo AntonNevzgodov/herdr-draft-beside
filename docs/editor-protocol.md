@@ -63,9 +63,9 @@ While following and the status is `working`, show `✻ Working… (12s)`, counti
 
 Claude answers each `[draft]` message in one to three lines, written to `.<name>.reply` next to the draft. When that file's modification time changes, show its non-empty lines (up to 12) for about 12 s, and close the working box. A key shows the last reply again. A plugin hook makes sure Claude writes this file for every `[draft]` message.
 
-## Preview (Markdown destinations)
+## Rich and text mode (Markdown and Slack destinations)
 
-Markdown drafts (`markdown` in `assets/destinations.json`) and Slack drafts open in a rendered view of the text, and a key switches between it and the raw text, in place, keeping the scroll and cursor; the file doesn't change. The Neovim client draws both with a vendored copy of [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim) (`nvim/vendor/render-markdown.nvim`); for Slack's mrkdwn it shows `*text*` bold rather than italic.
+Markdown drafts (`markdown` in `assets/destinations.json`) and Slack drafts open in rich mode, the text formatted in place, and a key switches between it and text mode, the plain text, keeping the scroll and cursor; the file doesn't change. While rich mode is on, the editor shows the format: `markdown`, or `mrkdwn` for Slack. The Neovim client draws both with a vendored copy of [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim) (`nvim/vendor/render-markdown.nvim`); for Slack's mrkdwn it shows `*text*` bold rather than italic.
 
 ## Notes to Claude: `⟦…⟧`
 

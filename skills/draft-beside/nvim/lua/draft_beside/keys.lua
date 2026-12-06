@@ -1,6 +1,7 @@
 -- The draft's own keys, added to modeless editing's key table: Claude
 -- (Option+Enter asks or notes, Option+R shows the last reply again,
--- Shift+Option+Enter inserts a ⟦note⟧ to Claude) and the rendered view;
+-- Shift+Option+Enter inserts a ⟦note⟧ to Claude), Option+M for rich and
+-- text mode;
 -- and the keys of the ask box.
 local modeless = require('modeless')
 local edit = require('modeless.edit')
@@ -19,8 +20,8 @@ function M.setup()
   local reply = cmd(function()
     claude.show_reply(0)
   end)
-  local preview = cmd(function()
-    require('draft_beside.preview').toggle()
+  local mode = cmd(function()
+    require('draft_beside.rich').toggle()
   end)
   local open_ask = cmd(function()
     ask.open(true)
@@ -37,7 +38,7 @@ function M.setup()
         return edit.drop_keys('cursor') .. open_ask
       end },
     { desc = 'Option+R: last reply again', lhs = '<M-r>', typing = reply, selecting = reply },
-    { desc = 'Ctrl+P: preview', lhs = '<C-p>', typing = preview, selecting = preview, normal = preview },
+    { desc = 'Option+M: rich or text mode', lhs = '<M-m>', typing = mode, selecting = mode, normal = mode },
   })
 
   -- Notes. Outside the draft (the ask box) these keys keep their plain behaviour.
@@ -54,7 +55,7 @@ function M.setup()
     { desc = 'Option+Enter (find box)', lhs = '<M-CR>', typing = NOP, selecting = NOP },
     { desc = 'Shift+Option+Enter (find box)', lhs = '<M-S-CR>', typing = NOP, selecting = NOP },
     { desc = 'Option+R (find box)', lhs = '<M-r>', typing = NOP, selecting = NOP },
-    { desc = 'Ctrl+P (find box)', lhs = '<C-p>', typing = NOP, selecting = NOP },
+    { desc = 'Option+M (find box)', lhs = '<M-m>', typing = NOP, selecting = NOP },
   })
 
   local send, cancel = cmd(ask.send), cmd(ask.cancel)
@@ -67,8 +68,8 @@ function M.setup()
     { desc = 'Shift+Option+Enter (box)', lhs = '<M-S-CR>', typing = NOP, selecting = NOP },
     { desc = 'Option+R (box)', lhs = '<M-r>', typing = NOP, selecting = NOP },
     { desc = 'Ctrl+S (box)', lhs = { '<C-s>', '<D-s>' }, typing = NOP, selecting = NOP },
-    { desc = 'Ctrl+P (box)', lhs = '<C-p>', typing = NOP, selecting = NOP },
-    { desc = 'Find (box)', lhs = { '<C-f>', '<D-f>', '<D-g>', '<F3>', '<D-S-g>', '<D-G>', '<S-F3>' }, typing = NOP,
+    { desc = 'Option+M (box)', lhs = '<M-m>', typing = NOP, selecting = NOP },
+    { desc = 'Find (box)', lhs = { '<C-f>', '<D-f>', '<F3>', '<S-F3>' }, typing = NOP,
       selecting = NOP },
   }
 end

@@ -24,7 +24,7 @@ The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.m
 
 ## In the editor
 
-The editor is modeless: you're always typing, and the usual macOS keys work (Shift+arrows select, Option+arrows move by word, Cmd+arrows to the line start/end, Option/Cmd+Backspace, Cmd+C/X/V, Cmd+Z / Cmd+Shift+Z, Cmd+F to find with Cmd+G / Cmd+Shift+G or F3 / Shift+F3 for the next / previous match). Typing over a selection replaces it. Some of the Cmd keys need a line of terminal setup first; see [Terminal setup](#terminal-setup).
+The editor is modeless: you're always typing, and the usual macOS keys work (Shift+arrows select, Option+arrows move by word, Cmd+arrows to the line start/end, Option/Cmd+Backspace, Cmd+C/X/V, Cmd+Z / Cmd+Shift+Z, Cmd+F to find, with ↓ / ↑ in the find box or F3 / Shift+F3 for the next / previous match). Typing over a selection replaces it. Some of the Cmd keys need a line of terminal setup first; see [Terminal setup](#terminal-setup).
 
 | Key | Does |
 |---|---|
@@ -33,7 +33,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 | `Ctrl+S` / `Cmd+S` | Ask Claude to look at your edits |
 | `Shift+Option+Enter` | Insert a note to Claude, shown in Claude's orange after the mascot (wraps a selection); Claude acts on it at the next save and removes it |
 | `Ctrl+Z` / `Cmd+Z` | Undo, including Claude's edits |
-| `Ctrl+P` | Switch between the rendered view, which Markdown (Linear, GitHub, Notion, prompt) and Slack drafts open in, and the raw text |
+| `Option+M` | Switch between rich mode, the text formatted in place (the header says `markdown` or `mrkdwn`), and text mode, the plain text. Markdown (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode |
 | `Ctrl+Q` | Close the draft (saves first) |
 
 ## Requirements
@@ -43,7 +43,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 - A terminal that passes Cmd and Option keys through to herdr (tested with [Ghostty](https://ghostty.org); see [Terminal setup](#terminal-setup))
 - macOS for the email destination (`pbcopy`)
 - For the finishing steps: the Slack, Linear and Notion Claude connectors for those destinations, and the [GitHub CLI](https://cli.github.com) (`gh`) for GitHub
-- For the preview's link and checkbox icons, the [Nerd Font](https://www.nerdfonts.com) symbols (Ghostty and kitty include them)
+- For rich mode's link and checkbox icons, the [Nerd Font](https://www.nerdfonts.com) symbols (Ghostty and kitty include them)
 - Optional: a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick and Python 3 to build the mascot
 
 ## Install
@@ -67,17 +67,15 @@ Or as a plain skill: copy or symlink `skills/draft-beside` to `~/.claude/skills/
 
 ## Terminal setup
 
-Ghostty keeps a few Cmd keys for itself (undo, redo, find, find next and previous), so the editor never sees them. To hand them to the editor, add to Ghostty's config (`~/.config/ghostty/config`, or `~/Library/Application Support/com.mitchellh.ghostty/config.ghostty` on macOS):
+Ghostty keeps a few Cmd keys for itself (undo, redo, find), so the editor never sees them. To hand them to the editor, add to Ghostty's config (`~/.config/ghostty/config`, or `~/Library/Application Support/com.mitchellh.ghostty/config.ghostty` on macOS):
 
 ```
 keybind = cmd+z=unbind
 keybind = cmd+shift+z=unbind
 keybind = cmd+f=unbind
-keybind = cmd+g=unbind
-keybind = cmd+shift+g=unbind
 ```
 
-This also turns those keys off in your other Ghostty panes and windows, where Ghostty's search and undo then aren't on Cmd. Without it, use Ctrl+Z / Ctrl+Shift+Z to undo and redo, and F3 / Shift+F3 for the next / previous match; find itself has no other key. Other terminals are untested; any that already passes these keys through needs nothing.
+This also turns those keys off in your other Ghostty panes and windows, where Ghostty's search and undo then aren't on Cmd. Without it, use Ctrl+Z / Ctrl+Shift+Z to undo and redo; find itself has no other key. Other terminals are untested; any that already passes these keys through needs nothing.
 
 ## Use
 
