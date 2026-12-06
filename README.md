@@ -47,7 +47,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 - macOS for the email destination (`pbcopy`)
 - For the finishing steps: the agent's Slack, Linear and Notion connectors for those destinations, and the [GitHub CLI](https://cli.github.com) (`gh`) for GitHub
 - For rich mode's link and checkbox icons, the [Nerd Font](https://www.nerdfonts.com) symbols (Ghostty and kitty include them)
-- Optional: a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick and Python 3 to build the mascot
+- Optional: a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; Python 3 to build the mascot (`python3`, or `python` where that is Python 3)
 
 ## Install
 
@@ -128,7 +128,7 @@ To use your own images instead, put one per state in `mascot/<agent>/src/` there
 - `done`: a reply from the agent
 - `fail`: a send error or a pending approval
 
-Then run `python3 skills/draft-beside/scripts/build-mascot.py <agent>` (needs ImageMagick). It writes a sprite sheet per state to `sheets/` and lists them in `sheets.json`, next to `src/`; the editor loads them on start. An animation keeps at most 64 frames.
+Then run `skills/draft-beside/scripts/fetch-mascot.sh <agent> --build`. It writes a sprite sheet per state to `sheets/` and lists them in `sheets.json`, next to `src/`; the editor loads them on start. An animation keeps at most 64 frames.
 
 ## Tests
 
@@ -146,7 +146,15 @@ The scripts and the plugin hook have shell tests, against the same fake herdr (`
 tests/shell/run.sh
 ```
 
-`tests/shell/run.sh bridge` (or `agents`, `caller`, `extras`, `hook`, `mascot`) runs one spec. They need `jq`; the mascot build test also uses ImageMagick when it's there. Both scripts print a PASS/FAIL line per test and exit non-zero on any failure.
+`tests/shell/run.sh bridge` (or `agents`, `caller`, `extras`, `hook`, `mascot`) runs one spec. They need `jq` and Python 3. Both scripts print a PASS/FAIL line per test and exit non-zero on any failure.
+
+The mascot's image handling (`scripts/imaging.py`, reading PNG and GIF and the edits the build makes) has Python tests, on the standard library alone:
+
+```
+python3 -m unittest discover -s tests/python
+```
+
+They read the files in `tests/python/fixtures` and compare each with ImageMagick's reading of it, saved next to it; `tests/python/fixtures/make.sh` writes both again (it needs ImageMagick, the tests don't).
 
 ## License
 
