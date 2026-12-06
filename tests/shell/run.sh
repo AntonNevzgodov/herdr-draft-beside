@@ -12,7 +12,10 @@ export REPO="$(cd "$here/../.." && pwd)"
 export PATH="$REPO/tests/fake-herdr:$PATH"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-unset HERDR_PANE_ID DRAFT_AGENT_PANE DRAFT_AGENT_KIND CLAUDE_PLUGIN_DATA
+# The calling agent's own session must not leak into the scripts under test
+unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH HERDR_BIN_PATH \
+  CODEX_THREAD_ID CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA \
+  DRAFT_AGENT_PANE DRAFT_AGENT_KIND DRAFT_FILE DRAFT_LAUNCHER DRAFT_ZDOTDIR
 
 . "$here/lib.sh"
 

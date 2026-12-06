@@ -13,7 +13,9 @@ trap 'rm -rf "$tmp"' EXIT
 # No user config, shada, swap, log or state outside the temp dir
 export NVIM_LOG_FILE=/dev/null XDG_STATE_HOME="$tmp/state" XDG_DATA_HOME="$tmp/data" \
   XDG_CACHE_HOME="$tmp/cache" XDG_CONFIG_HOME="$tmp/config" TEST_TMP="$tmp"
-unset HERDR_PANE_ID DRAFT_AGENT_PANE
+# The calling agent's own session must not leak into the client or bridge.sh
+unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH HERDR_BIN_PATH \
+  CODEX_THREAD_ID CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA DRAFT_AGENT_PANE DRAFT_FILE
 # The draft client starts beside Claude, as open-draft.sh tells it; herdr is
 # the tests' fake one (tests/fake-herdr), answering from $FAKE_HERDR_DIR
 export DRAFT_AGENT_KIND=claude FAKE_HERDR_DIR="$tmp/herdr"

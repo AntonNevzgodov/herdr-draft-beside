@@ -1,0 +1,20 @@
+{
+  "name": "herdr-draft-beside",
+  "interface": {
+    "displayName": "herdr draft-beside"
+  },
+  "plugins": [
+    {
+      "name": "draft-beside",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

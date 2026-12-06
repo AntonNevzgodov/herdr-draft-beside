@@ -72,7 +72,7 @@ Or as a plain skill: copy or symlink `skills/draft-beside` to `~/.claude/skills/
 
 ### Codex
 
-Codex reads the same plugin:
+Codex reads the same plugin, from its Claude-compatible `.claude-plugin` layout. Codex 0.174 doesn't load a plugin's hooks when it has a portable root `plugin.json`, so the repo has none; `.agents/plugins/marketplace.json` lists it for Codex's marketplace layout.
 
 ```
 codex plugin marketplace add AntonNevzgodov/herdr-draft-beside
