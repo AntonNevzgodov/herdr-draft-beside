@@ -1,12 +1,12 @@
--- Notes to Claude: text between ⟦ and ⟧ in the draft, inline and across
+-- Notes to the agent: text between ⟦ and ⟧ in the draft, inline and across
 -- lines; the first ⟧ after a ⟦ closes it, and a second ⟦ before that ⟧
--- leaves the first one unclosed. The idle mascot (or ✻) stands before the
--- ⟦, both brackets show in the Claude box's border colour and the text in its
--- text colour; a bracket without its partner shows in red. The brackets stay
--- ordinary text, so the cursor moves over them like over any character.
--- Whatever edit deletes one bracket of a note also deletes the other, so a
--- note never loses half its brackets. Claude reads and removes the notes on a
--- save.
+-- leaves the first one unclosed. The agent's idle mascot (or its glyph, ✻ for
+-- Claude) stands before the ⟦, both brackets show in its box's border colour
+-- and the text in its text colour; a bracket without its partner shows in
+-- red. The brackets stay ordinary text, so the cursor moves over them like
+-- over any character. Whatever edit deletes one bracket of a note also deletes
+-- the other, so a note never loses half its brackets. The agent reads and
+-- removes the notes on a save.
 --
 -- Positions are modeless/edit.lua's: { row (1-based), byte col (0-based) }.
 local d = require('draft_beside.draft')
@@ -96,13 +96,14 @@ function M.inside(pos)
 end
 
 -- ── rendering ──────────────────────────────────────────────────────────────
--- The mascot's still idle frame as placeholder cells, or ✻ without images.
+-- The mascot's still idle frame as placeholder cells, or the agent's glyph
+-- without images.
 -- Placeholder cells carry the image id as their 24-bit foreground and no
 -- other attributes. Rich mode draws it too, in table cells it redraws.
 function M.marker()
   local m = box.mascot_still('idle')
   if not m then
-    return { { '✻ ', 'DraftBesideNote' } }
+    return { { require('draft_beside.agent').glyph .. ' ', 'DraftBesideNote' } }
   end
   local group = ('DraftBesideNoteMascot%x'):format(m.id)
   api.nvim_set_hl(0, group, { fg = ('#%06x'):format(m.id) })
@@ -113,8 +114,8 @@ end
 -- Each note's brackets carry an extmark that Neovim invalidates when the
 -- bracket's text is deleted. After an edit, a note that lost exactly one
 -- bracket loses the other one too, as part of the same undo step. Undo, redo
--- and Claude's reloads are left as they are: their result is the state they
--- restore or Claude wrote.
+-- and the agent's reloads are left as they are: their result is the state
+-- they restore or the agent wrote.
 local track_ns = api.nvim_create_namespace('draft_beside_notes_track')
 local tracked = {} -- buffer -> { { open mark id, close mark id, open pos, close pos } }
 local undo_state = {} -- buffer -> undotree seq_cur, seq_last at the last render
@@ -170,7 +171,7 @@ local function track(buf, notes)
   undo_state[buf] = undo_seqs(buf)
 end
 
--- Runs fn (Claude's reload) without keeping notes whole, then takes the
+-- Runs fn (the agent's reload) without keeping notes whole, then takes the
 -- buffer's notes as they are
 function M.hold(buf, fn)
   holding = true
@@ -237,7 +238,7 @@ function M.render(buf, force)
 end
 
 -- Keeps the draft's notes rendered through every change: typing, undo,
--- pastes and Claude's reloads
+-- pastes and the agent's reloads
 local attached = {}
 
 function M.attach(buf)

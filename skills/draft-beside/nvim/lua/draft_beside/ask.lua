@@ -1,4 +1,4 @@
--- The request input: a Claude box with a real buffer in insert mode inside
+-- The request input: an agent box with a real buffer in insert mode inside
 -- it, so the editor's typing keys work there. With a selection the request is
 -- an ask about it (its place goes in the box title, "3:5-12"); without, a
 -- note on the whole draft. The "› " prompt is inline virtual text.
@@ -8,7 +8,7 @@
 -- padding of their own, and wrapped text would otherwise run into the border.
 local d = require('draft_beside.draft')
 local box = require('draft_beside.box')
-local claude = require('draft_beside.claude')
+local link = require('draft_beside.link')
 local edit = require('modeless.edit')
 
 local M = {}
@@ -105,15 +105,15 @@ local function finish(send)
     end
     box.close(c.box)
     local sending = send and not request:match('^%s*$')
-    claude.input_closed(sending)
+    link.input_closed(sending)
     if not sending then
       return
     end
-    claude.autosave()
+    link.autosave()
     if c.where then
-      claude.send(('[draft] ask "%s" %s («%s»): %s'):format(d.name(), c.where, c.quote, request))
+      link.send(('[draft] ask "%s" %s («%s»): %s'):format(d.name(), c.where, c.quote, request))
     else
-      claude.send(('[draft] note "%s": %s'):format(d.name(), request))
+      link.send(('[draft] note "%s": %s'):format(d.name(), request))
     end
   end)
 end
@@ -158,7 +158,7 @@ function M.open(with_selection)
     virt_text = { { ' ', 'DraftBesideBoxText' } }, virt_text_pos = 'inline', right_gravity = true,
   })
   cur = c
-  claude.input_opened()
+  link.input_opened()
   local frame = vim.api.nvim_create_buf(false, true)
   vim.bo[frame].bufhidden = 'wipe'
   local w = math.min(48, vim.o.columns - 8)

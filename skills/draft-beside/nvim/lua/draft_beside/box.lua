@@ -1,8 +1,11 @@
--- The orange "Claude" box, bottom right: working line, replies, notices and
--- the request input all use it. Each box is a floating window; its title holds
--- the mascot, a flipbook of kitty placeholder cells recoloured on a timer.
+-- The agent's box, bottom right, in its colours and titled with its name
+-- ("Claude", "Codex"): working line, replies, notices and the request input
+-- all use it. Each box is a floating window; its title holds the agent's
+-- mascot, kitty placeholder cells that step through a sprite sheet's rows on a
+-- timer.
 local d = require('draft_beside.draft')
 local kitty = require('draft_beside.kitty')
+local agent = require('draft_beside.agent')
 
 local M = {}
 
@@ -10,15 +13,27 @@ local ns = vim.api.nvim_create_namespace('draft_beside_box')
 local BORDER = { '╭', '─', '╮', '│', '╯', '─', '╰', '│' }
 
 -- ── mascot frames ──────────────────────────────────────────────────────────
--- mascot/frames.json in the data folder lists each state's frames and delays
--- (ms), built by scripts/build-mascot.py. Every
--- frame is sent once as its own image with its own id and highlight group.
+-- mascot/<agent kind>/sheets.json in the data folder lists each state's sprite
+-- sheet (its frames stacked, one cell row each), frame count and delays (ms),
+-- built by scripts/build-mascot.py. Every sheet is sent once as an image with
+-- its own id and highlight group; a frame is one row of it. herdr hands the
+-- terminal an image once and then only moves the row shown, whereas a change
+-- of image makes it delete one image and send another, which the terminal can
+-- show as a blink. Each agent's ids start at its profile's mascot_image_id, so
+-- drafts beside different agents in one terminal never replace each other's
+-- images. A sheet taller than kitty.MAX_ROWS frames isn't shown.
 local mascot = {}
 local mascot_cols = 0
 
+-- Loads the current agent's mascot in place of any other; none for an agent
+-- without one
 function M.mascot_load()
-  local dir = d.data .. '/mascot/'
-  local f = dir .. 'frames.json'
+  mascot, mascot_cols = {}, 0
+  if agent.kind == '' or not agent.mascot_image_id then
+    return
+  end
+  local dir = d.data .. '/mascot/' .. agent.kind .. '/'
+  local f = dir .. 'sheets.json'
   if vim.fn.filereadable(f) == 0 then
     return
   end
@@ -26,48 +41,48 @@ function M.mascot_load()
   if not ok or type(states) ~= 'table' then
     return
   end
-  local id = 0x4d0200
-  for state, m in pairs(states) do
-    local cols = m.cols or 2
-    local ids = {}
-    for _, png in ipairs(m.frames or {}) do
-      kitty.send_image(dir .. png, id, cols)
+  local id = agent.mascot_image_id
+  -- In a fixed order, so every draft gives each sheet the same id
+  local names = vim.tbl_keys(states)
+  table.sort(names)
+  for _, state in ipairs(names) do
+    local m = states[state]
+    local cols, rows = m.cols or 2, tonumber(m.frames) or 0
+    if type(m.sheet) == 'string' and rows > 0 and rows <= kitty.MAX_ROWS
+      and kitty.send_image(dir .. m.sheet, id, cols, rows) then
       vim.api.nvim_set_hl(0, ('DraftBesideMascot%x'):format(id), { fg = ('#%06x'):format(id) })
-      ids[#ids + 1] = id
-      id = id + 1
-    end
-    if #ids > 0 then
-      mascot[state] = { ids = ids, delays = m.delays or {}, cols = cols }
+      mascot[state] = { id = id, rows = rows, delays = m.delays or {}, cols = cols }
       mascot_cols = cols
     end
+    id = id + 1
   end
 end
 
--- A state's first frame: its image id and width in cells, nil without images
+-- A state's first frame (row 0 of its sheet): the sheet's image id and width
+-- in cells, nil without one
 function M.mascot_still(state)
   local m = mascot[state]
-  return m and { id = m.ids[1], cols = m.cols } or nil
+  return m and { id = m.id, cols = m.cols } or nil
 end
 
 -- " [mascot] Claude " plus an optional subtitle: " Claude · 3:5-12 "
 local function title(b)
   local m = mascot[b.state]
-  local tail = { { ' Claude' .. (b.subtitle and (' · ' .. b.subtitle) or '') .. ' ' } }
+  local tail = { { ' ' .. agent.name .. (b.subtitle and (' · ' .. b.subtitle) or '') .. ' ' } }
   local head
   if mascot_cols == 0 then
     head = {}
   elseif not m then
     head = { { ' ' .. string.rep(' ', mascot_cols) } }
   else
-    local id = m.ids[b.frame % #m.ids + 1]
-    head = { { ' ' }, { kitty.cells(m.cols), ('DraftBesideMascot%x'):format(id) } }
+    head = { { ' ' }, { kitty.cells(m.cols, b.frame % m.rows), ('DraftBesideMascot%x'):format(m.id) } }
   end
   return vim.list_extend(head, tail)
 end
 
 local function title_width(b)
   local sub = b and b.subtitle and (vim.fn.strdisplaywidth(b.subtitle) + 3) or 0
-  return 8 + sub + (mascot_cols > 0 and mascot_cols + 1 or 0)
+  return vim.fn.strdisplaywidth(agent.name) + 2 + sub + (mascot_cols > 0 and mascot_cols + 1 or 0)
 end
 
 local function valid(b)
@@ -82,10 +97,10 @@ local function tick(b, gen)
   end
   local m = mascot[b.state]
   pcall(vim.api.nvim_win_set_config, b.win, { title = title(b), title_pos = 'left' })
-  if not m or #m.ids < 2 then
+  if not m or m.rows < 2 then
     return
   end
-  local k = b.frame % #m.ids + 1
+  local k = b.frame % m.rows + 1
   b.frame = b.frame + 1
   vim.defer_fn(function()
     tick(b, gen)

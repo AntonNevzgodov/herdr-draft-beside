@@ -14,6 +14,11 @@ trap 'rm -rf "$tmp"' EXIT
 export NVIM_LOG_FILE=/dev/null XDG_STATE_HOME="$tmp/state" XDG_DATA_HOME="$tmp/data" \
   XDG_CACHE_HOME="$tmp/cache" XDG_CONFIG_HOME="$tmp/config" TEST_TMP="$tmp"
 unset HERDR_PANE_ID DRAFT_AGENT_PANE
+# The draft client starts beside Claude, as open-draft.sh tells it; herdr is
+# the tests' fake one (tests/fake-herdr), answering from $FAKE_HERDR_DIR
+export DRAFT_AGENT_KIND=claude FAKE_HERDR_DIR="$tmp/herdr"
+export PATH="$here/../fake-herdr:$PATH"
+mkdir -p "$FAKE_HERDR_DIR"
 
 status=0
 # suite <name> <nvim args…>: Neovim's own output goes to a log, shown only

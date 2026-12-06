@@ -1,7 +1,7 @@
 -- Shared state of the draft being edited: its buffer, file names and destination
 local M = {}
 
--- Skill root (set by init.lua) and Claude's pane, set by open-draft.sh
+-- Skill root (set by init.lua) and the agent's pane, set by open-draft.sh
 M.root = ''
 M.agent = vim.env.DRAFT_AGENT_PANE or ''
 -- The extras live outside the skill, so plugin updates keep them: the

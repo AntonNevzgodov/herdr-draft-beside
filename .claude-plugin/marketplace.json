@@ -1,6 +1,6 @@
 {
   "name": "herdr-draft-beside",
-  "description": "Claude Code plugins for co-writing with Claude inside herdr.",
+  "description": "Plugins for co-writing with Claude Code or Codex inside herdr.",
   "owner": {
     "name": "Anton Nevzgodov",
     "url": "https://github.com/AntonNevzgodov"
@@ -9,7 +9,7 @@
     {
       "name": "draft-beside",
       "source": "./",
-      "description": "Co-write a draft live with Claude Code: you in a modeless Neovim editor in a herdr pane, Claude editing the same file beside you."
+      "description": "Co-write a draft live with Claude Code or Codex: you in a modeless Neovim editor in a herdr pane, the agent editing the same file beside you."
     }
   ]
 }

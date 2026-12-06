@@ -1,18 +1,21 @@
--- Everything between the draft and Claude: sending through bridge.sh, Claude's
--- status from `bridge.sh watch`, the working box, replies and reloads
+-- Everything between the draft and the agent (Claude Code, Codex): sending
+-- through bridge.sh, the agent's status and kind from `bridge.sh watch`, the
+-- working box, replies and reloads
 local d = require('draft_beside.draft')
 local box = require('draft_beside.box')
 local look = require('draft_beside.look')
+local agent = require('draft_beside.agent')
 
 local M = {}
 
 local uv = vim.uv
 
--- ── Claude's live state, from `bridge.sh watch`, feeds the working box ─────
+-- ── the agent's live state, from `bridge.sh watch`, feeds the working box ──
 M.agent_state = ''
--- This draft follows Claude only between its own request and Claude finishing,
--- so requests from the Claude pane or other drafts don't show up here.
--- seen_busy guards the moment before Claude picks the request up.
+-- This draft follows the agent only between its own request and the agent
+-- finishing, so requests typed in the agent's pane or sent from other drafts
+-- don't show up here. seen_busy guards the moment before the agent picks the
+-- request up.
 local awaiting, seen_busy, awaiting_since = false, false, 0
 local work_start = 0
 local pending, retries = {}, 0
@@ -39,13 +42,15 @@ local function spin_close()
   spin = nil
 end
 
--- Orange box with "✻ Working… (12s)" while Claude works on this draft's request
+-- The agent's box with its working line, "✻ Working… (12s)" for Claude, while
+-- the agent works on this draft's request
 function M.spin()
   if M.input_open or spin_hold or not awaiting or M.agent_state ~= 'working' then
     spin_close()
     return
   end
-  local line = { { '✻', 'DraftBesideBox' }, { ' ' }, { 'Working… (' .. elapsed(os.time() - work_start) .. ')', 'DraftBesideBoxText' } }
+  local line = { { agent.glyph, 'DraftBesideBox' }, { ' ' },
+    { agent.working .. ' (' .. elapsed(os.time() - work_start) .. ')', 'DraftBesideBoxText' } }
   if not spin_tick then
     spin_tick = uv.new_timer()
     spin_tick:start(1000, 1000, vim.schedule_wrap(function()
@@ -63,7 +68,14 @@ function M.spin()
   box.set_state(spin, 'working')
 end
 
+-- A line from the watcher: a status, or "agent <kind>" when the pane's agent
+-- is (another) one
 local function set_state(state)
+  local kind = state:match('^agent (%S+)$')
+  if kind then
+    agent.set(kind)
+    return
+  end
   if state == '' then
     return
   end
@@ -77,8 +89,9 @@ local function set_state(state)
   vim.cmd.redrawtabline()
 end
 
--- A request that Claude never picks up stops being followed after 10s idle.
--- While Claude is still busy with something else the request waits its turn.
+-- A request that the agent never picks up stops being followed after 10s
+-- idle. While the agent is still busy with something else the request waits
+-- its turn.
 local function await_timeout(since)
   if not awaiting or seen_busy or awaiting_since ~= since then
     return
@@ -159,8 +172,8 @@ local function show(lines, time, state, zindex)
   end
 end
 
--- Only one Claude box at a time: the ask box replaces the reply and working
--- boxes while it is open
+-- Only one of the agent's boxes at a time: the ask box replaces the reply and
+-- working boxes while it is open
 M.input_open = false
 
 function M.input_opened()
@@ -205,7 +218,7 @@ end
 function M.show_reply(time)
   local lines = reply_lines()
   if #lines == 0 then
-    M.notice('No reply from Claude yet', 3000, 'idle')
+    M.notice('No reply from ' .. agent.name .. ' yet', 3000, 'idle')
     return
   end
   spin_close()
@@ -213,11 +226,11 @@ function M.show_reply(time)
   show(lines, time, 'done', time > 0 and 300 or 50)
 end
 
--- ── sending to Claude ──────────────────────────────────────────────────────
+-- ── sending to the agent ───────────────────────────────────────────────────
 local flush
 
--- Exit codes are bridge.sh's: 3 = Claude waits on a prompt in its pane,
--- 4 = Claude still starting. Both are retried every 3s for 5 minutes.
+-- Exit codes are bridge.sh's: 3 = the agent waits on a prompt in its pane,
+-- 4 = the agent is still starting. Both are retried every 3s for 5 minutes.
 local function sent(code, err)
   if code == 0 then
     table.remove(pending, 1)
@@ -232,8 +245,8 @@ local function sent(code, err)
   if (code == 3 or code == 4) and retries < 100 then
     retries = retries + 1
     if retries == 1 then
-      M.notice(code == 3 and 'Claude is waiting on a prompt in its pane; will resend'
-        or 'Claude is still starting; will resend', 5000, 'fail')
+      M.notice(agent.name .. (code == 3 and ' is waiting on a prompt in its pane; will resend'
+        or ' is still starting; will resend'), 5000, 'fail')
     end
     vim.defer_fn(flush, 3000)
     return
@@ -247,10 +260,10 @@ flush = function()
   if #pending == 0 then
     return
   end
-  -- Follow Claude from before the prompt goes out: the watcher can report
+  -- Follow the agent from before the prompt goes out: the watcher can report
   -- "working" before this send's exit callback runs
   awaiting, seen_busy, awaiting_since = true, false, uv.hrtime()
-  -- The box's timer counts from sending, like Claude Code's own
+  -- The box's timer counts from sending, like the agents' own
   work_start = os.time()
   vim.system({ 'bash', d.script('bridge.sh'), 'send', d.agent, pending[1] }, { text = true, stdout = false },
     function(obj)
@@ -262,7 +275,7 @@ end
 
 function M.send(msg)
   if d.agent == '' then
-    d.warn('Not linked to a Claude pane')
+    d.warn('Not linked to an agent pane')
     return
   end
   spin_hold = false
@@ -276,7 +289,7 @@ end
 -- ── saving ─────────────────────────────────────────────────────────────────
 local autosaving = false
 
--- Silent autosave keeps the file in sync without notifying Claude
+-- Silent autosave keeps the file in sync without notifying the agent
 function M.autosave()
   if not d.valid() then
     return
@@ -288,7 +301,7 @@ function M.autosave()
   autosaving = false
 end
 
--- An explicit save (Ctrl+S, :w) tells Claude to look; autosaves are skipped
+-- An explicit save (Ctrl+S, :w) tells the agent to look; autosaves are skipped
 -- via the flag above
 function M.on_write(buf)
   if buf == d.buf and not autosaving then
@@ -296,7 +309,7 @@ function M.on_write(buf)
   end
 end
 
--- ── polling: Claude's edits and replies ───────────────────────────────────
+-- ── polling: the agent's edits and replies ────────────────────────────────
 local reply_mtime
 M.reloaded = false
 
@@ -311,7 +324,7 @@ local function check_reload()
     views[win] = vim.api.nvim_win_call(win, vim.fn.winsaveview)
   end
   M.reloaded = false
-  -- A reload is Claude's text as written, half notes included
+  -- A reload is the agent's text as written, half notes included
   require('draft_beside.notes').hold(d.buf, function()
     vim.cmd('silent! checktime')
   end)

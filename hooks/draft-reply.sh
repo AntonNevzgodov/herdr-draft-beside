@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# Makes sure every [draft] request from the editor gets a reply file before Claude
-# stops. UserPromptSubmit records the draft a request names, PostToolUse
+# Makes sure every [draft] request from the editor gets a reply file before the
+# agent stops. UserPromptSubmit records the draft a request names, PostToolUse
 # clears it once a tool call writes that draft's .<name>.reply, and Stop sends
-# Claude back once to write any reply still missing.
+# the agent back once to write any reply still missing.
+#
+# Claude Code and Codex run it alike: both send these events with the same
+# fields and set CLAUDE_PLUGIN_DATA. A tool call's input is matched as text,
+# so a Write's file_path, a Codex apply_patch's patch and a shell command all
+# count when they name the reply file.
 #
 # Usage (from hooks.json): draft-reply.sh prompt|tool|stop, hook JSON on stdin
 set -euo pipefail

@@ -1,6 +1,6 @@
--- The draft's own keys, added to modeless editing's key table: Claude
+-- The draft's own keys, added to modeless editing's key table: the agent
 -- (Option+Enter asks or notes, Option+R shows the last reply again,
--- Shift+Option+Enter inserts a ⟦note⟧ to Claude), Option+M for rich and
+-- Shift+Option+Enter inserts a ⟦note⟧ to the agent), Option+M for rich and
 -- text mode;
 -- and the keys of the ask box.
 local modeless = require('modeless')
@@ -12,13 +12,13 @@ local cmd, NOP = modeless.cmd, modeless.NOP
 local box_keys
 
 function M.setup()
-  local claude = require('draft_beside.claude')
+  local link = require('draft_beside.link')
   local ask = require('draft_beside.ask')
   local notes = require('draft_beside.notes')
   notes.setup()
 
   local reply = cmd(function()
-    claude.show_reply(0)
+    link.show_reply(0)
   end)
   local mode = cmd(function()
     require('draft_beside.rich').toggle()
@@ -44,7 +44,7 @@ function M.setup()
   -- Notes. Outside the draft (the ask box) these keys keep their plain behaviour.
   local wrap = cmd(notes.wrap)
   modeless.map({
-    { desc = 'Shift+Option+Enter: note to Claude', lhs = '<M-S-CR>', typing = notes.insert_keys,
+    { desc = 'Shift+Option+Enter: note to the agent', lhs = '<M-S-CR>', typing = notes.insert_keys,
       selecting = function()
         return notes.wrap_keys(wrap)
       end },

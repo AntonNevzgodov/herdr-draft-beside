@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Stand-in for herdr in the tests: answers `agent get`, `agent wait` and
+# `agent prompt` for any pane, in herdr's own JSON shapes, from files in
+# $FAKE_HERDR_DIR:
+#   agent    "<kind> <status>" for the pane's agent, optionally followed by
+#            "starting" while it starts up; missing or "none": no agent
+#   agents   the reply to `agent list`, as is (JSON)
+#   prompts  each prompt sent, one per line (appended)
+#   calls    each command line received, one per line (appended)
+set -uo pipefail
+
+dir="${FAKE_HERDR_DIR:?FAKE_HERDR_DIR is not set}"
+echo "$*" >>"$dir/calls"
+
+agent_json() {
+  local kind status starting pane="$1"
+  read -r kind status starting <"$dir/agent" 2>/dev/null || kind=none
+  if [[ "$kind" == none || -z "$kind" ]]; then
+    printf '{"error":{"code":"agent_not_found","message":"agent target %s not found"},"id":"cli:agent:%s"}\n' "$pane" "$2" >&2
+    return 1
+  fi
+  local pending=''
+  [[ "${starting:-}" != starting ]] || pending=',"launch_pending":true'
+  printf '{"id":"cli:agent:%s","result":{"agent":{"agent":"%s","agent_session":{"agent":"%s","kind":"id","source":"herdr:%s","value":"s1"},"agent_status":"%s"%s,"cwd":"/tmp","pane_id":"%s","terminal_title":"a \\"agent\\":\\"x\\" title"},"type":"agent_info"}}\n' \
+    "$2" "$kind" "$kind" "$kind" "$status" "$pending" "$pane"
+}
+
+case "${1:-} ${2:-}" in
+  "agent get")
+    agent_json "$3" get
+    ;;
+  "agent wait")
+    pane="$3"
+    shift 3
+    until=()
+    while (($#)); do
+      [[ "$1" != --until ]] || until+=("$2")
+      shift 2
+    done
+    # Returns once the agent is in one of the states, like herdr's
+    while :; do
+      read -r kind status _ <"$dir/agent" 2>/dev/null || kind=none
+      if [[ "$kind" == none || -z "$kind" ]]; then
+        agent_json "$pane" wait
+        exit $?
+      fi
+      for s in "${until[@]}"; do
+        if [[ "$s" == "$status" ]]; then
+          agent_json "$pane" wait
+          exit $?
+        fi
+      done
+      sleep 0.05
+    done
+    ;;
+  "agent list")
+    cat "$dir/agents"
+    ;;
+  "agent prompt")
+    agent_json "$3" prompt >/dev/null || exit 1
+    printf '%s\n' "$4" >>"$dir/prompts"
+    printf '{"id":"cli:agent:prompt","result":{"type":"ok"}}\n'
+    ;;
+  *)
+    echo "fake herdr: unsupported: $*" >&2
+    exit 2
+    ;;
+esac

@@ -1,6 +1,8 @@
--- The draft client (init.lua) on top of modeless editing: Claude's keys, the
--- ask/note box, the reply box, saving and reloads. Messages to Claude are
--- recorded instead of going through bridge.sh. Run through tests/nvim/run.sh.
+-- The draft client (init.lua) on top of modeless editing: the agent's keys,
+-- the ask/note box, the reply box, saving and reloads. It starts beside Claude;
+-- the agent tests switch to Codex and others. Messages to the agent are
+-- recorded instead of going through bridge.sh, except in the tests that run
+-- bridge.sh against the fake herdr. Run through tests/nvim/run.sh.
 local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
 package.path = here .. '/?.lua;' .. package.path
 local T = require('harness')
@@ -18,13 +20,14 @@ vim.o.lines = 24
 vim.cmd('edit ' .. vim.fn.fnameescape(path))
 
 local d = require('draft_beside.draft')
-local claude = require('draft_beside.claude')
+local link = require('draft_beside.link')
 local ask = require('draft_beside.ask')
 d.agent = 'test-pane'
 local reply_file = d.side_file('reply')
 
 local sent = {}
-claude.send = function(msg)
+local real_send = link.send
+link.send = function(msg)
   sent[#sent + 1] = msg
 end
 local rich = require('draft_beside.rich')
@@ -34,7 +37,7 @@ rich.toggle = function()
   toggles = toggles + 1
 end
 -- First poll notes the reply file's state
-claude.poll()
+link.poll()
 
 local draft_win = api.nvim_get_current_win()
 
@@ -159,7 +162,7 @@ T.after_each = function()
     pcall(api.nvim_win_close, b.frame, true)
   end
   os.remove(reply_file)
-  claude.poll()
+  link.poll()
   T.wait()
 end
 
@@ -402,7 +405,7 @@ end)
 T.test('a new reply file shows in the box', function()
   T.set('ab|')
   write_reply({ 'Fresh reply' })
-  claude.poll()
+  link.poll()
   T.eq({ 'Fresh reply' }, box_texts(), 'boxes')
   T.expect('ab|')
 end)
@@ -419,7 +422,7 @@ T.test('a reply arriving during the ask box is held, then shown when the ask is 
   T.set('ab|')
   T.press('<M-CR>')
   write_reply({ 'Held reply' })
-  claude.poll()
+  link.poll()
   T.eq({ '' }, box_texts(), 'only the (empty) ask box')
   T.press('<Esc>', 80)
   T.eq({ 'Held reply' }, box_texts(), 'boxes')
@@ -430,7 +433,7 @@ T.test('a reply held during the ask box is dropped when the ask is sent', functi
   T.set('ab|')
   T.press('<M-CR>')
   write_reply({ 'Held reply' })
-  claude.poll()
+  link.poll()
   T.type('go')
   T.press('<CR>', 80)
   T.eq({}, box_texts(), 'boxes')
@@ -459,7 +462,7 @@ T.test('a reply arriving while the find box is open shows beside it', function()
   T.press('<D-f>')
   T.type('tw')
   write_reply({ 'Fresh reply' })
-  claude.poll()
+  link.poll()
   T.eq({ 'Fresh reply' }, box_texts(), 'Claude boxes')
   T.eq(find.buf(), api.nvim_get_current_buf(), 'find box keeps focus')
   T.wait(500)
@@ -538,7 +541,7 @@ T.test('Claude\'s edit reloads as its own undo step', function()
   T.wait(500)
   T.eq({ 'hello you' }, vim.fn.readfile(path), 'autosaved')
   vim.fn.writefile({ 'hello you', 'from claude' }, path)
-  claude.poll()
+  link.poll()
   T.eq({ 'hello you', 'from claude' }, api.nvim_buf_get_lines(0, 0, -1, false), 'reloaded')
   T.eq('i', api.nvim_get_mode().mode, 'mode')
   T.press('<C-z>')
@@ -552,7 +555,7 @@ T.test('highlighting survives Claude\'s edit', function()
   T.set('a|')
   T.wait(500)
   vim.fn.writefile({ 'see https://x.io', 'a ⟦note⟧' }, path)
-  claude.poll()
+  link.poll()
   T.wait()
   T.eq('DraftBesideUrl', vim.fn.synIDattr(vim.fn.synID(1, 6, 1), 'name'), 'url')
   marks_eq({ 'DraftBesideNote 2:5-2:9', 'bracket 2:2-5', 'bracket 2:9-12', 'virt 2:2 ✻ ' }, 'note')
@@ -690,7 +693,7 @@ T.test('notes re-render after Claude rewrites the file', function()
   T.set('a|')
   T.wait(500)
   vim.fn.writefile({ 'ab⟦note⟧cd' }, path)
-  claude.poll()
+  link.poll()
   T.wait()
   marks_eq(NOTE, 'marks')
 end)
@@ -698,14 +701,14 @@ T.test('Claude removing the note the cursor is in: text and cursor stay sensible
   T.set('ab⟦no|te⟧cd')
   T.wait(500)
   vim.fn.writefile({ 'abcd' }, path)
-  claude.poll()
+  link.poll()
   T.wait()
   marks_eq({}, 'marks')
   T.expect('abcd|')
   T.set('xy ab⟦no|te⟧cd')
   T.wait(500)
   vim.fn.writefile({ 'xy ab⟦note changed by Claude⟧cd' }, path)
-  claude.poll()
+  link.poll()
   T.wait()
   T.expect('xy ab⟦no|te changed by Claude⟧cd')
   T.eq(4, #note_marks(), 'marks')
@@ -942,7 +945,7 @@ T.test('Claude\'s rewrite leaving a single bracket is kept as written', function
   T.set('ab⟦no|te⟧cd')
   T.wait(500)
   vim.fn.writefile({ 'abnote⟧cd' }, path)
-  claude.poll()
+  link.poll()
   T.wait(100)
   T.eq({ 'abnote⟧cd' }, api.nvim_buf_get_lines(0, 0, -1, false), 'text')
   marks_eq({ 'DraftBesideNoteBroken 1:6-1:9' }, 'red bracket')
@@ -1324,6 +1327,198 @@ T.test('Rich mode: a table row too wide for the window keeps its ⟦note⟧ with
     T.eq({ '⟦', '⟧' }, chunks_with('DraftBesideNoteBracket'), 'brackets in the redrawn cell')
     T.eq({ '@anton' }, chunks_with('DraftBesideMention'), 'mention in the redrawn cell')
   end)
+end)
+
+-- ── the agent: Claude, Codex and others ────────────────────────────────────
+local agent = require('draft_beside.agent')
+
+-- Runs fn beside another agent, then goes back to Claude
+local function beside(kind, fn)
+  agent.set(kind)
+  local ok, err = pcall(fn)
+  agent.set('claude')
+  assert(ok, err)
+end
+
+local function fg(group)
+  return api.nvim_get_hl(0, { name = group, link = false }).fg
+end
+
+T.test('Claude is the agent open-draft.sh named: its name, colours and ✻', function()
+  T.eq({ 'claude', 'Claude', '✻' }, { agent.kind, agent.name, agent.glyph }, 'profile')
+  T.eq({ 0xd77757, 0xeb9f7f }, { fg('DraftBesideBox'), fg('DraftBesideBoxText') }, 'box colours')
+end)
+T.test('Codex: its name in the boxes, notices and status line, its colours in boxes and notes', function()
+  beside('codex', function()
+    T.set('ab⟦note⟧cd|')
+    T.eq({ 0x7f8cff, 0xb8c1ff }, { fg('DraftBesideBox'), fg('DraftBesideBoxText') }, 'box colours')
+    T.eq(0x7f8cff, fg('DraftBesideNoteBracket'), 'note brackets')
+    T.eq(0xb8c1ff, fg('DraftBesideNote'), 'note text')
+    T.eq('ab• ⟦note⟧cd', screen_row(12), 'note marker: its glyph without mascot images')
+    T.press('<M-r>')
+    T.eq({ 'No reply from Codex yet' }, box_texts(), 'notice')
+    T.press('<Right>')
+    T.set('a[bc>d')
+    T.press('<M-CR>')
+    T.eq('Codex · 1:2-3', boxes()[1].title, 'ask box title')
+    T.press('<Esc>', 80)
+    local status = require('draft_beside.look').status()
+    T.eq(true, status:find('⌥⏎ codex', 1, true) ~= nil, 'status ' .. status)
+  end)
+  T.set('ab⟦note⟧cd|')
+  T.eq('ab✻ ⟦note⟧cd', screen_row(12), 'back beside Claude')
+end)
+T.test('an agent without a profile: its kind as the name, the default colours', function()
+  beside('gemini', function()
+    write_reply({ 'Reply' })
+    T.set('ab|')
+    T.press('<M-r>')
+    T.eq('Gemini', boxes()[1].title, 'title')
+    T.eq({ 0x9aa3b5, 0xc8ccd4 }, { fg('DraftBesideBox'), fg('DraftBesideBoxText') }, 'box colours')
+  end)
+end)
+T.test('agent.set ignores what isn\'t a kind', function()
+  T.eq(false, agent.set(''), 'empty')
+  T.eq(false, agent.set('Codex!'), 'not a kind')
+  T.eq(false, agent.set('claude'), 'the same agent')
+  T.eq('claude', agent.kind, 'kind')
+end)
+-- Writes a sheets.json for each kind into a new data folder: idle a still,
+-- working three frames
+local function mascot_data(kinds, working_frames)
+  local data = vim.fn.tempname()
+  for _, kind in ipairs(kinds) do
+    vim.fn.mkdir(data .. '/mascot/' .. kind, 'p')
+    vim.fn.writefile({ vim.json.encode({
+      working = { sheet = 'sheets/working.png', frames = working_frames or 3, delays = { 40, 40, 40 }, cols = 3 },
+      idle = { sheet = 'sheets/idle.png', frames = 1, delays = { 250 }, cols = 3 },
+    }) }, data .. '/mascot/' .. kind .. '/sheets.json')
+  end
+  return data
+end
+
+-- Runs fn with mascots loaded from data, kitty.send_image recording
+-- { file under data, id, cols, rows }
+local function with_mascot(data, fn)
+  local kitty = require('draft_beside.kitty')
+  local real_data, real_send = d.data, kitty.send_image
+  local images = {}
+  kitty.send_image = function(file, id, cols, rows)
+    images[#images + 1] = { file:sub(#data + 2), id, cols, rows }
+    return true
+  end
+  d.data = data
+  local ok, err = pcall(fn, images)
+  d.data, kitty.send_image = real_data, real_send
+  vim.fn.delete(data, 'rf')
+  box.mascot_load()
+  notes.render(d.buf, true)
+  assert(ok, err)
+end
+
+T.test('kitty cells pick an image row by its diacritic', function()
+  local kitty = require('draft_beside.kitty')
+  local PH = '\u{10EEEE}'
+  T.eq(PH .. '\u{0305}\u{0305}' .. PH .. PH, kitty.cells(3), 'row 0')
+  T.eq(PH .. '\u{030E}\u{0305}' .. PH .. PH, kitty.cells(3, 2), 'row 2')
+  T.eq(PH .. '\u{0658}\u{0305}' .. PH, kitty.cells(2, kitty.MAX_ROWS - 1), 'the last row')
+  local build = table.concat(vim.fn.readfile(d.root .. '/scripts/build-mascot.py'), '\n')
+  T.eq(tostring(kitty.MAX_ROWS), build:match('\nMAX_FRAMES = (%d+)'), 'build-mascot.py keeps no more frames')
+end)
+T.test('each agent its own mascot: its sprite sheets from mascot/<kind>/, with its own image ids', function()
+  local kitty = require('draft_beside.kitty')
+  with_mascot(mascot_data({ 'claude', 'codex' }), function(images)
+    box.mascot_load()
+    T.eq({ id = 0x4d0200, cols = 3 }, box.mascot_still('idle'), 'Claude\'s idle frame')
+    for k in pairs(images) do
+      images[k] = nil
+    end
+    beside('codex', function()
+      T.eq({ { 'mascot/codex/sheets/idle.png', 5047296, 3, 1 }, { 'mascot/codex/sheets/working.png', 5047297, 3, 3 } },
+        images, 'one image per state, a row per frame')
+      T.eq({ id = 5047296, cols = 3 }, box.mascot_still('idle'), 'Codex\'s idle frame')
+      T.set('⟦n⟧|')
+      T.eq({ { kitty.cells(3), 'DraftBesideNoteMascot4d0400' }, { ' ', 'DraftBesideNote' } }, notes.marker(),
+        'note marker')
+    end)
+    beside('gemini', function()
+      T.eq(nil, box.mascot_still('idle'), 'no mascot for an agent without one')
+    end)
+    T.eq({ id = 0x4d0200, cols = 3 }, box.mascot_still('idle'), 'Claude\'s again')
+  end)
+end)
+T.test('the mascot animates by stepping through its sheet\'s rows, one image throughout', function()
+  local kitty = require('draft_beside.kitty')
+  with_mascot(mascot_data({ 'claude' }), function()
+    box.mascot_load()
+    local b = box.open({ state = 'working', lines = { 'Working' } })
+    local function shown()
+      local chunk = api.nvim_win_get_config(b.win).title[2]
+      return { chunk[1], chunk[2] }
+    end
+    local ok, err = pcall(function()
+      T.eq({ kitty.cells(3, 0), 'DraftBesideMascot4d0201' }, shown(), 'first frame')
+      vim.wait(1000, function()
+        return shown()[1] == kitty.cells(3, 1)
+      end, 5)
+      T.eq({ kitty.cells(3, 1), 'DraftBesideMascot4d0201' }, shown(), 'second frame, the same image')
+      vim.wait(1000, function()
+        return shown()[1] == kitty.cells(3, 0)
+      end, 5)
+      T.eq({ kitty.cells(3, 0), 'DraftBesideMascot4d0201' }, shown(), 'round to the first')
+      box.set_state(b, 'idle')
+      T.eq({ kitty.cells(3, 0), 'DraftBesideMascot4d0200' }, shown(), 'idle sheet')
+    end)
+    box.close(b)
+    assert(ok, err)
+  end)
+end)
+T.test('a sheet with more frames than kitty diacritics is not shown', function()
+  local kitty = require('draft_beside.kitty')
+  with_mascot(mascot_data({ 'claude' }, kitty.MAX_ROWS + 1), function(images)
+    box.mascot_load()
+    T.eq(nil, box.mascot_still('working'), 'working')
+    T.eq({ id = 0x4d0200, cols = 3 }, box.mascot_still('idle'), 'idle')
+    T.eq({ { 'mascot/claude/sheets/idle.png', 0x4d0200, 3, 1 } }, images, 'images sent')
+  end)
+end)
+T.test('through bridge.sh and herdr: the request goes out, Codex takes over, its working box follows', function()
+  local dir = vim.env.FAKE_HERDR_DIR
+  local function herdr_agent(line)
+    vim.fn.writefile({ line }, dir .. '/agent')
+  end
+  local function prompts()
+    return vim.fn.filereadable(dir .. '/prompts') == 1 and vim.fn.readfile(dir .. '/prompts') or {}
+  end
+  herdr_agent('codex idle')
+  link.watch()
+  local ok, err = pcall(function()
+    T.eq(true, T.wait_for(function()
+      return agent.kind == 'codex' and link.agent_state == 'idle'
+    end, 4000), 'Codex reported')
+    T.set('ab|')
+    real_send('[draft] saved "' .. NAME .. '"')
+    T.eq(true, T.wait_for(function()
+      return #prompts() == 1
+    end, 4000), 'prompt sent')
+    T.eq({ '[draft] saved "' .. NAME .. '"' }, prompts(), 'prompt')
+    herdr_agent('codex working')
+    T.eq(true, T.wait_for(function()
+      local b = boxes()[1]
+      return b and b.title == 'Codex' and b.text:match('^• Working %(%d+s%)$') ~= nil
+    end, 4000), 'working box ' .. vim.inspect(boxes()))
+    herdr_agent('codex done')
+    T.eq(true, T.wait_for(function()
+      return #boxes() == 0
+    end, 4000), 'working box closed when Codex finished')
+    herdr_agent('claude idle')
+    T.eq(true, T.wait_for(function()
+      return agent.kind == 'claude'
+    end, 4000), 'Claude back in the pane')
+  end)
+  link.stop()
+  agent.set('claude')
+  assert(ok, err)
 end)
 
 T.run('draft client')

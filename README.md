@@ -1,6 +1,8 @@
 # herdr-draft-beside
 
-Co-write a draft live with [Claude Code](https://code.claude.com). You edit in a [herdr](https://herdr.dev) pane, in a modeless Neovim editor with the keys you know from any macOS editor; Claude edits the same file from its pane beside you. You talk to Claude without leaving the editor: select a passage and ask about it, leave a note on the whole draft, or save to have Claude look at your edits. Claude's edits appear in your text as they land, and Ctrl+Z / Cmd+Z undoes any of them.
+Co-write a draft live with [Claude Code](https://code.claude.com) or [Codex](https://developers.openai.com/codex). You edit in a [herdr](https://herdr.dev) pane, in a modeless Neovim editor with the keys you know from any macOS editor; the agent edits the same file from its pane beside you. You talk to the agent without leaving the editor: select a passage and ask about it, leave a note on the whole draft, or save to have the agent look at your edits. Its edits appear in your text as they land, and Ctrl+Z / Cmd+Z undoes any of them.
+
+The editor finds out from herdr which agent it's beside and takes on its name, colours and mascot: Claude's orange box and ✻, or Codex's blue one and •. If another agent takes over the pane, the editor follows.
 
 A draft is a chat message, a Linear comment or doc, an email, a GitHub comment, PR description or issue, a commit message, a prompt for another agent, a Notion page, or any other text. The destination sets the formatting and what "finish" means: a saved Slack draft; a Linear comment or document, a GitHub post, a commit, a prompt sent to another herdr agent or a Notion page (each only after you confirm); or the email body or the text on your clipboard. Nothing is sent without you.
 
@@ -9,18 +11,19 @@ A draft is a chat message, a Linear comment or doc, an email, a GitHub comment, 
 ```
              draft file (.md) ◄── both sides read and write ──►
  ┌──────────┐                                            ┌──────────┐
- │  editor  │ ── bridge.sh send "[draft] …" ───────────► │  Claude  │
+ │  editor  │ ── bridge.sh send "[draft] …" ───────────► │  agent   │
  │          │ ◄── .<name>.reply (short reply popup) ──── │   pane   │
- │          │ ◄── bridge.sh watch (status, working box)  │          │
+ │          │ ◄── bridge.sh watch (status, agent kind)   │          │
  └──────────┘                                            └──────────┘
 ```
 
-- The file on disk is the only shared state. The editor reloads Claude's edits within 300 ms and autosaves yours silently; Ctrl+S / Cmd+S is the explicit "look at this" signal.
-- Requests from the editor reach Claude as ordinary prompts, in a fixed `[draft] …` format the skill teaches Claude to handle. `scripts/bridge.sh` is the editor's only link to Claude's pane: `send` checks Claude is ready and sends the prompt through herdr, `watch` streams Claude's status.
-- Claude answers each request in one to three lines, written to a reply file that the editor shows in a box. A plugin Stop hook sends Claude back if it finishes a request without writing that reply.
-- While Claude works on a request, the same box shows "✻ Working… (12s)". The status comes from herdr's agent status; Claude's screen is never read.
+- The file on disk is the only shared state. The editor reloads the agent's edits within 300 ms and autosaves yours silently; Ctrl+S / Cmd+S is the explicit "look at this" signal.
+- Requests from the editor reach the agent as ordinary prompts, in a fixed `[draft] …` format the skill teaches it to handle. `scripts/bridge.sh` is the editor's only link to the agent's pane: `send` checks the agent is ready and sends the prompt through herdr, `watch` streams the agent's status and kind.
+- The agent answers each request in one to three lines, written to a reply file that the editor shows in a box. A plugin Stop hook sends the agent back if it finishes a request without writing that reply; Claude Code and Codex run the same hook.
+- While the agent works on a request, the same box shows its working line, "✻ Working… (12s)" for Claude. The status comes from herdr's agent status; the agent's screen is never read.
+- Each agent's look is a profile in `skills/draft-beside/assets/agents.json`. An agent herdr recognises without a profile there gets neutral colours under its own name.
 
-The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.md). The Neovim client (`skills/draft-beside/nvim`) is built from two layers: a standalone modeless editing layer (`lua/modeless`, one key table for typing and selecting) and the draft and Claude flow on top (`lua/draft_beside`).
+The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.md). The Neovim client (`skills/draft-beside/nvim`) is built from two layers: a standalone modeless editing layer (`lua/modeless`, one key table for typing and selecting) and the draft and agent flow on top (`lua/draft_beside`, with `agent.lua` for the agent's profile and `link.lua` for everything that goes through `bridge.sh`).
 
 ## In the editor
 
@@ -28,25 +31,27 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 
 | Key | Does |
 |---|---|
-| `Option+Enter` | Ask Claude about the selection; with nothing selected, a note on the whole draft |
-| `Option+R` | Show Claude's last reply again |
-| `Ctrl+S` / `Cmd+S` | Ask Claude to look at your edits |
-| `Shift+Option+Enter` | Insert a note to Claude, shown in Claude's orange after the mascot (wraps a selection); Claude acts on it at the next save and removes it |
-| `Ctrl+Z` / `Cmd+Z` | Undo, including Claude's edits |
+| `Option+Enter` | Ask the agent about the selection; with nothing selected, a note on the whole draft |
+| `Option+R` | Show the agent's last reply again |
+| `Ctrl+S` / `Cmd+S` | Ask the agent to look at your edits |
+| `Shift+Option+Enter` | Insert a note to the agent, shown in its colour after its mascot (wraps a selection); the agent acts on it at the next save and removes it |
+| `Ctrl+Z` / `Cmd+Z` | Undo, including the agent's edits |
 | `Option+M` | Switch between rich mode, the text formatted in place (the header says `markdown` or `mrkdwn`), and text mode, the plain text. Markdown (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode |
 | `Ctrl+Q` | Close the draft (saves first) |
 
 ## Requirements
 
-- Claude Code running in a herdr pane (tested with herdr 0.9.5)
-- Neovim 0.12 or newer and `jq` (without them, a draft pane offers to have Claude install them)
+- Claude Code or Codex running in a herdr pane (tested with herdr 0.9.5 and Codex CLI 0.174)
+- Neovim 0.12 or newer and `jq` (without them, a draft pane offers to have the agent install them)
 - A terminal that passes Cmd and Option keys through to herdr (tested with [Ghostty](https://ghostty.org); see [Terminal setup](#terminal-setup))
 - macOS for the email destination (`pbcopy`)
-- For the finishing steps: the Slack, Linear and Notion Claude connectors for those destinations, and the [GitHub CLI](https://cli.github.com) (`gh`) for GitHub
+- For the finishing steps: the agent's Slack, Linear and Notion connectors for those destinations, and the [GitHub CLI](https://cli.github.com) (`gh`) for GitHub
 - For rich mode's link and checkbox icons, the [Nerd Font](https://www.nerdfonts.com) symbols (Ghostty and kitty include them)
 - Optional: a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick and Python 3 to build the mascot
 
 ## Install
+
+### Claude Code
 
 As a Claude Code plugin:
 
@@ -65,6 +70,25 @@ To update later:
 
 Or as a plain skill: copy or symlink `skills/draft-beside` to `~/.claude/skills/draft-beside`. A plain skill has no hooks, so nothing checks that each request gets its reply.
 
+### Codex
+
+Codex reads the same plugin:
+
+```
+codex plugin marketplace add AntonNevzgodov/herdr-draft-beside
+codex plugin add draft-beside@herdr-draft-beside
+```
+
+To update later, `codex plugin marketplace upgrade herdr-draft-beside`, then `codex plugin add draft-beside@herdr-draft-beside` again.
+
+Then, in Codex:
+
+- **Trust the plugin's hooks.** Codex runs a plugin's hooks only once you trust them, and asks again after every update. At start it says hooks need review: choose *Review hooks* (or type `/hooks`) and trust the three from `draft-beside@herdr-draft-beside` (`UserPromptSubmit`, `PostToolUse`, `Stop`).
+- **Approve the herdr commands.** Codex's sandbox blocks herdr's socket and the network, so Codex asks before it opens a draft pane (`open-draft.sh`), fetches the mascot or icons, or closes a pane. *Yes, and don't ask again* for `open-draft.sh` saves the question next time.
+- **Optionally, trust herdr's own Codex hook** (`SessionStart`, from `~/.codex/hooks.json`, installed by `herdr integration install codex`). Codex runs every session's commands in one background daemon, whose herdr pane ID is that of the pane that started it, so the scripts can't go by it. With herdr's hook trusted, herdr can tell which pane each Codex session runs in. Without it, `open-draft.sh` takes the one Codex pane at work in the session's directory, and asks to be told (`DRAFT_AGENT_PANE=<pane id>`) when several are.
+
+As a plain skill: copy or symlink `skills/draft-beside` to `~/.codex/skills/draft-beside`, without hooks as for Claude Code.
+
 ## Terminal setup
 
 Ghostty keeps a few Cmd keys for itself (undo, redo, find), so the editor never sees them. To hand them to the editor, add to Ghostty's config (`~/.config/ghostty/config`, or `~/Library/Application Support/com.mitchellh.ghostty/config.ghostty` on macOS):
@@ -79,42 +103,50 @@ This also turns those keys off in your other Ghostty panes and windows, where Gh
 
 ## Use
 
-Ask Claude to draft something together, for example "draft beside: a reply in #general", or run `/draft-beside:draft-beside` (`/draft-beside` when installed as a plain skill). Claude creates the draft, opens it in an editor pane to its right, and you both start editing. Further drafts stack below the first one.
+Ask the agent to draft something together, for example "draft beside: a reply in #general". In Claude Code you can also run `/draft-beside:draft-beside` (`/draft-beside` when installed as a plain skill); in Codex, `$draft-beside`. The agent creates the draft, opens it in an editor pane to its right, and you both start editing. Further drafts stack below the first one.
 
-The first time, the pane may say that it needs Neovim 0.12 or newer or `jq`. Press Enter and Claude installs what's missing (with Homebrew on macOS); the editor opens by itself once it's there. Esc closes the pane instead.
+The first time, the pane may say that it needs Neovim 0.12 or newer or `jq`. Press Enter and the agent installs what's missing (with Homebrew on macOS); the editor opens by itself once it's there. Esc closes the pane instead.
 
-Once after that, the pane offers the optional extras that aren't set up yet, as a checklist with everything ticked: Claude's mascot and the services' own icons (see [Mascot](#mascot) and [Icons](#icons)). ↑/↓ and Space change the selection, Enter has Claude set up the ticked ones and the editor opens with them, Esc opens the draft without them. Either way it doesn't ask again.
+Once after that, the pane offers the optional extras that aren't set up yet, as a checklist with everything ticked: the agent's mascot and the services' own icons (see [Mascot](#mascot) and [Icons](#icons)). ↑/↓ and Space change the selection, Enter has the agent set up the ticked ones and the editor opens with them, Esc opens the draft without them. Either way it doesn't ask again, except for the mascot of an agent you haven't drafted beside before.
 
 ## Icons
 
 The header shows a small icon for the draft's destination: generic ones drawn for this repo (`skills/draft-beside/assets/logos`: `slack.png`, `linear.png`, `gmail.png`, `github.png`, `commit.png`, `prompt.png`, `notion.png`, `text.png`). To use other images, put a PNG with the same name in `~/.local/share/draft-beside/icons/` (under `$XDG_DATA_HOME` when it's set). Being outside the plugin, it survives updates.
 
-For the services' own icons, run `skills/draft-beside/scripts/fetch-icons.sh`: it downloads Slack's, Linear's, Gmail's, GitHub's and Notion's site icons into that folder (`--force` refetches, `--remove` goes back to the generic icons). Or ask Claude to "use the real logos".
+For the services' own icons, run `skills/draft-beside/scripts/fetch-icons.sh`: it downloads Slack's, Linear's, Gmail's, GitHub's and Notion's site icons into that folder (`--force` refetches, `--remove` goes back to the generic icons). Or ask the agent to "use the real logos".
 
 ## Mascot
 
-The editor can show a small animated mascot on Claude's box. No images ship with this repo; they live in `~/.local/share/draft-beside/mascot/` (under `$XDG_DATA_HOME` when it's set), outside the plugin, so they survive updates.
+The editor can show a small animated mascot on the agent's box, one per agent. No images ship with this repo; they live in `~/.local/share/draft-beside/mascot/<agent>/` (`claude/`, `codex/`; under `$XDG_DATA_HOME` when it's set), outside the plugin, so they survive updates.
 
-To use Claude's mascot, run `skills/draft-beside/scripts/fetch-mascot.sh`: it downloads the Claude emoji from [slackmojis.com](https://slackmojis.com) into that folder and builds the frames the editor shows (`--force` refetches, `--remove` deletes the mascot). Or ask Claude to "set up the mascot".
+To use the agents' mascots, run `skills/draft-beside/scripts/fetch-mascot.sh` (or `fetch-mascot.sh claude`, `fetch-mascot.sh codex` for one): it downloads their emoji from [slackmojis.com](https://slackmojis.com) into that folder and builds the sprite sheets the editor shows (`--force` refetches, `--remove` deletes them). Or ask the agent to "set up the mascot".
 
-To use your own images instead, put one per state in `mascot/src/` there, each a still PNG or an animated GIF:
+To use your own images instead, put one per state in `mascot/<agent>/src/` there, each a still PNG or an animated GIF:
 
 - `idle`: the request input box
-- `working`: while Claude works on a request
-- `done`: a reply from Claude
+- `working`: while the agent works on a request
+- `done`: a reply from the agent
 - `fail`: a send error or a pending approval
 
-Then run `python3 skills/draft-beside/scripts/build-mascot.py` (needs ImageMagick). It writes `frames/` and `frames.json` next to `src/`, which the editor loads on start.
+Then run `python3 skills/draft-beside/scripts/build-mascot.py <agent>` (needs ImageMagick). It writes a sprite sheet per state to `sheets/` and lists them in `sheets.json`, next to `src/`; the editor loads them on start. An animation keeps at most 64 frames.
 
 ## Tests
 
-The Neovim client (`skills/draft-beside/nvim`) has headless interaction tests: they type real keys into Neovim and check the text, cursor, selection, mode, clipboard, Claude boxes and the messages sent to Claude (recorded; nothing reaches a Claude pane).
+The Neovim client (`skills/draft-beside/nvim`) has headless interaction tests: they type real keys into Neovim and check the text, cursor, selection, mode, clipboard, the agent's boxes, its name and colours, and the messages sent to it (recorded, or sent through `bridge.sh` to a fake herdr; nothing reaches a real agent).
 
 ```
 tests/nvim/run.sh
 ```
 
-`tests/nvim/modeless_spec.lua` covers the modeless editing layer on its own; `tests/nvim/draft_spec.lua` covers the draft client on top of it; `tests/nvim/run.sh draft` (or `modeless`) runs just one of them. The script prints a PASS/FAIL line per test and exits non-zero on any failure. It needs Neovim 0.12 or later on `PATH` and leaves no Neovim state behind.
+`tests/nvim/modeless_spec.lua` covers the modeless editing layer on its own; `tests/nvim/draft_spec.lua` covers the draft client on top of it; `tests/nvim/run.sh draft` (or `modeless`) runs just one of them. It needs Neovim 0.12 or later on `PATH` and leaves no Neovim state behind.
+
+The scripts and the plugin hook have shell tests, against the same fake herdr (`tests/fake-herdr`) and a temporary data folder: the agent profiles, `bridge.sh`, finding the calling agent's pane, the extras checklist's memory, the reply hook with Claude Code's and Codex's tool inputs, and the mascot scripts.
+
+```
+tests/shell/run.sh
+```
+
+`tests/shell/run.sh bridge` (or `agents`, `caller`, `extras`, `hook`, `mascot`) runs one spec. They need `jq`; the mascot build test also uses ImageMagick when it's there. Both scripts print a PASS/FAIL line per test and exit non-zero on any failure.
 
 ## License
 

@@ -1,6 +1,7 @@
 -- Header, status line, highlighting, spacer line and the Ghostty palette
 local d = require('draft_beside.draft')
 local kitty = require('draft_beside.kitty')
+local agent = require('draft_beside.agent')
 
 local M = {}
 
@@ -115,6 +116,14 @@ function M.show_spacer(only_cursor_on_first)
   end
 end
 
+-- ── the agent's colours ────────────────────────────────────────────────────
+-- Its boxes' border and title, their text, and the notes to it in the draft
+-- (which link to these two)
+function M.agent_colors()
+  vim.api.nvim_set_hl(0, 'DraftBesideBox', { fg = agent.border })
+  vim.api.nvim_set_hl(0, 'DraftBesideBoxText', { fg = agent.text })
+end
+
 -- ── buffer look: syntax and highlight groups ───────────────────────────────
 function M.setup(buf)
   d.buf = buf
@@ -176,7 +185,7 @@ function M.setup(buf)
   -- Header and status line are transparent
   vim.cmd('hi DraftBesideHead cterm=bold gui=bold guifg=' .. color .. ' guibg=NONE')
   -- The find box is the editor's own, so it takes the destination's colour
-  -- like the header; Claude's boxes keep theirs
+  -- like the header; the agent's boxes keep theirs
   vim.api.nvim_set_hl(0, 'ModelessFindBorder', { fg = color })
   vim.api.nvim_set_hl(0, 'ModelessFindTitle', { fg = color })
   vim.api.nvim_set_hl(0, 'ModelessFindText', { fg = '#e0e2ea' })
@@ -209,10 +218,8 @@ function M.setup(buf)
     hi! link DraftBesideNote DraftBesideBoxText
     hi DraftBesideNoteBroken cterm=bold gui=bold guifg=#ff5f5f guibg=NONE
     hi! link DraftBesideNoteBracket DraftBesideBox
-    hi DraftBesideBox cterm=NONE gui=NONE guifg=#d77757 guibg=NONE
-    hi DraftBesideBoxText cterm=NONE gui=NONE guifg=#eb9f7f guibg=NONE
-    " Rich mode (render-markdown.nvim on treesitter's highlighting),
-    " with no orange: that is Claude's
+    " Rich mode (render-markdown.nvim on treesitter's highlighting), in
+    " colours apart from the agents' own
     hi @markup.heading cterm=bold gui=bold guifg=#e0e2ea
     hi @markup.strong cterm=bold gui=bold
     hi @markup.italic cterm=italic gui=italic
@@ -243,6 +250,7 @@ function M.setup(buf)
     hi RenderMarkdownUnchecked guifg=#7a7f8a
     hi RenderMarkdownChecked guifg=#8ec07c
   ]=])
+  M.agent_colors()
   M.spacer()
   M.show_spacer(false)
   require('draft_beside.notes').attach(buf)
@@ -282,7 +290,7 @@ function M.status()
   end
   local rich = require('draft_beside.rich')
   local mode = rich.kind() and ('⌥M ' .. (rich.on and 'text' or 'rich') .. '  ') or ''
-  local keys = '⌥⏎ claude  ⇧⌥⏎ note  ⌥R reply  ' .. mode .. '^S look '
+  local keys = '⌥⏎ ' .. agent.name:lower() .. '  ⇧⌥⏎ note  ⌥R reply  ' .. mode .. '^S look '
   local width = vim.api.nvim_win_get_width(vim.g.statusline_winid or 0)
   local hints = width >= vim.fn.strdisplaywidth(keys) + 20 and keys or ''
   -- The fill between the parts is the 'stl' fillchar, so the line reads as a border

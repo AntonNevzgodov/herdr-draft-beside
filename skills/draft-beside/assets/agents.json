@@ -1,0 +1,5 @@
+{
+  "claude": { "name": "Claude", "border": "#d77757", "text": "#eb9f7f", "glyph": "✻", "working": "Working…", "mascot_image_id": 5046784, "mascot_body": "#D77757" },
+  "codex": { "name": "Codex", "border": "#7f8cff", "text": "#b8c1ff", "glyph": "•", "working": "Working", "mascot_image_id": 5047296, "mascot_body": null },
+  "default": { "name": "", "border": "#9aa3b5", "text": "#c8ccd4", "glyph": "•", "working": "Working", "mascot_image_id": null, "mascot_body": null }
+}

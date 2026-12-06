@@ -261,6 +261,13 @@ function M.start()
   end
 end
 
+-- Draws rich mode again, e.g. with another agent's mascot before its notes
+function M.refresh()
+  if M.on and plugin and d.valid() then
+    plugin.render({ buf = d.buf })
+  end
+end
+
 function M.toggle()
   if not M.kind() then
     d.warn('Rich mode is for Markdown and Slack drafts')
