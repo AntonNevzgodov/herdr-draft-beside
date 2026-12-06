@@ -3,8 +3,8 @@
 # "Loading…" while Neovim starts, then becomes the editor (exec), so quitting
 # the editor closes the pane. Without jq or Neovim 0.12 or newer it offers to
 # ask Claude to install them (Enter) or to cancel (Esc). Once, it offers the
-# optional extras (mascot, service icons, glow) as a checklist. open-draft.sh starts it
-# with DRAFT_FILE and DRAFT_AGENT_PANE in the environment.
+# optional extras (mascot, service icons) as a checklist. open-draft.sh starts
+# it with DRAFT_FILE and DRAFT_AGENT_PANE in the environment.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -356,11 +356,10 @@ setup_key() {
 EXTRA_LABELS=(
   "mascot:Claude's mascot on its box"
   "icons:The services' own icons"
-  "glow:glow, for the Markdown preview"
 )
 extras=() ticked=() current=0
 
-# The extras not set up yet, in `missing` (" mascot icons glow"). The icons
+# The extras not set up yet, in `missing` (" mascot icons"). The icons
 # need macOS (fetch-icons.sh converts them with sips).
 extras_missing() {
   missing=""
@@ -368,7 +367,6 @@ extras_missing() {
   if command -v sips >/dev/null && ! compgen -G "$data/icons/*.png" >/dev/null; then
     missing+=" icons"
   fi
-  command -v glow >/dev/null || missing+=" glow"
 }
 
 # An extra's checklist label, in `label_of`
@@ -417,7 +415,6 @@ extras_request() {
     case "${wanted[i]}" in
       mascot) list+="Claude's mascot" ;;
       icons) list+="the services' own icons" ;;
-      glow) list+="glow (for the Markdown preview)" ;;
     esac
   done
   offered="${wanted[*]}"

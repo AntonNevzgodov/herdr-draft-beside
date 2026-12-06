@@ -85,10 +85,6 @@ local function before(a, b)
   return a[1] < b[1] or (a[1] == b[1] and a[2] < b[2])
 end
 
-local function empty(n)
-  return n.open[1] == n.close[1] and n.open[2] + W == n.close[2]
-end
-
 -- The note the position is inside: after its ⟦, up to its ⟧
 function M.inside(pos)
   local c = here()
@@ -102,8 +98,8 @@ end
 -- ── rendering ──────────────────────────────────────────────────────────────
 -- The mascot's still idle frame as placeholder cells, or ✻ without images.
 -- Placeholder cells carry the image id as their 24-bit foreground and no
--- other attributes.
-local function marker()
+-- other attributes. The preview draws it too, in table cells it redraws.
+function M.marker()
   local m = box.mascot_still('idle')
   if not m then
     return { { '✻ ', 'DraftBesideNote' } }
@@ -188,6 +184,30 @@ end
 
 local rendered = {}
 
+-- How the notes look: { row, col, end_row, end_col, group } ranges (rows and
+-- byte columns from 0, end exclusive), and the { row, col } before each note
+-- where the mascot goes. render draws them as extmarks; the rendered view
+-- (preview.lua) hands them to render-markdown for the table cells it redraws.
+function M.marks(buf)
+  local c = M.get(buf)
+  local spans, mascots = {}, {}
+  local function span(from, to, group)
+    if before(from, to) then
+      spans[#spans + 1] = { from[1] - 1, from[2], to[1] - 1, to[2], group }
+    end
+  end
+  for _, n in ipairs(c.notes) do
+    span(n.open, { n.open[1], n.open[2] + W }, 'DraftBesideNoteBracket')
+    span(n.close, { n.close[1], n.close[2] + W }, 'DraftBesideNoteBracket')
+    span({ n.open[1], n.open[2] + W }, n.close, 'DraftBesideNote')
+    mascots[#mascots + 1] = { n.open[1] - 1, n.open[2] }
+  end
+  for _, pos in ipairs(c.broken) do
+    span(pos, { pos[1], pos[2] + W }, 'DraftBesideNoteBroken')
+  end
+  return spans, mascots
+end
+
 -- Keeps the notes whole after an edit and redraws their extmarks; skipped
 -- while the buffer is unchanged since the last render unless forced
 function M.render(buf, force)
@@ -206,20 +226,13 @@ function M.render(buf, force)
   rendered[buf] = c.tick
   track(buf, c.notes)
   api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  local function mark(pos, opts)
-    api.nvim_buf_set_extmark(buf, ns, pos[1] - 1, pos[2], opts)
+  local spans, mascots = M.marks(buf)
+  for _, s in ipairs(spans) do
+    api.nvim_buf_set_extmark(buf, ns, s[1], s[2], { end_row = s[3], end_col = s[4], hl_group = s[5] })
   end
-  local virt = #c.notes > 0 and marker() or nil
-  for _, n in ipairs(c.notes) do
-    mark(n.open, { end_col = n.open[2] + W, hl_group = 'DraftBesideNoteBracket' })
-    mark(n.close, { end_col = n.close[2] + W, hl_group = 'DraftBesideNoteBracket' })
-    mark(n.open, { virt_text = virt, virt_text_pos = 'inline' })
-    if not empty(n) then
-      mark({ n.open[1], n.open[2] + W }, { end_row = n.close[1] - 1, end_col = n.close[2], hl_group = 'DraftBesideNote' })
-    end
-  end
-  for _, pos in ipairs(c.broken) do
-    mark(pos, { end_col = pos[2] + W, hl_group = 'DraftBesideNoteBroken' })
+  local virt = #mascots > 0 and M.marker() or nil
+  for _, m in ipairs(mascots) do
+    api.nvim_buf_set_extmark(buf, ns, m[1], m[2], { virt_text = virt, virt_text_pos = 'inline' })
   end
 end
 

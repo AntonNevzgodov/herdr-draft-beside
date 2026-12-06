@@ -1,0 +1,271 @@
+-- The rendered view: the draft's own window shows its text formatted, so
+-- scroll and cursor stay where they are. Markdown and Slack drafts open
+-- rendered; Ctrl+P switches between the rendered and the raw view.
+--
+-- render-markdown.nvim draws it. The plugin is vendored (nvim/vendor, see
+-- VENDORED.md there): the config below and the colours in look.lua use its
+-- option and highlight names, and we changed it in a few places (listed in
+-- VENDORED.md) for the draft's ⟦notes⟧, mentions and lists. Slack's mrkdwn is Markdown except that
+-- *text* is bold, not italic: queries/markdown_inline/highlights.scm tells
+-- *text* from _text_, and a Slack draft's window styles them through its own
+-- highlight namespace.
+local d = require('draft_beside.draft')
+local notes = require('draft_beside.notes')
+
+local M = {}
+
+M.on = false
+local plugin
+
+-- n as a, b, … z, aa, ab, …
+local function letters(n)
+  local out = ''
+  while n > 0 do
+    n = n - 1
+    out = string.char(97 + n % 26) .. out
+    n = math.floor(n / 26)
+  end
+  return out
+end
+
+-- n in lowercase roman numerals
+local function roman(n)
+  local out = ''
+  for _, step in ipairs({ { 1000, 'm' }, { 900, 'cm' }, { 500, 'd' }, { 400, 'cd' }, { 100, 'c' }, { 90, 'xc' },
+    { 50, 'l' }, { 40, 'xl' }, { 10, 'x' }, { 9, 'ix' }, { 5, 'v' }, { 4, 'iv' }, { 1, 'i' } }) do
+    while n >= step[1] do
+      out, n = out .. step[2], n - step[1]
+    end
+  end
+  return out
+end
+
+-- Nested lists as in Slack: labels by depth, whichever kind of list holds
+-- them (bullets ● ○ ■, numbers 1. a. i.), and the item text at a fixed
+-- column per depth (3, 7, 11, …), however the source indents it. An item
+-- keeps a number of its own (a list starting at 3), else counts from the
+-- list's start.
+local function ordered_label(ctx)
+  local own = tonumber(ctx.value:match('%d+')) or 0
+  local n = own > 1 and own or ctx.index
+  local style = (ctx.level - 1) % 3
+  return (style == 0 and tostring(n) or style == 1 and letters(n) or roman(n)) .. '. '
+end
+
+-- The width an item's label takes: the label drawn, or the source marker
+-- under it when that is wider ("10. " under "j. ")
+local function label_width(ctx)
+  local drawn = ctx.value:match('^%s*%d') and #ordered_label(ctx) or 2
+  return math.max(drawn, #vim.trim(ctx.value) + 1)
+end
+
+local CONFIG = {
+  -- Rendering only where M.set turns it on
+  enabled = false,
+  -- Every mode: the modeless editor types in Insert mode
+  render_modes = true,
+  file_types = { 'markdown' },
+  -- Neovim ships no parsers for these
+  latex = { enabled = false },
+  html = { enabled = false },
+  yaml = { enabled = false },
+  -- The draft window has no sign column; one would shift the text
+  sign = { enabled = false },
+  heading = {
+    icons = { '▍ ', '▍ ', '▍ ', '▍ ', '▍ ', '▍ ' },
+    position = 'inline',
+    backgrounds = {},
+  },
+  code = {
+    width = 'block',
+    left_pad = 1,
+    right_pad = 2,
+    min_width = 40,
+    border = 'thin',
+    position = 'right',
+    language_icon = false,
+    inline_pad = 1,
+  },
+  quote = { icon = '▎' },
+  bullet = {
+    icons = { '●', '○', '■' },
+    ordered_icons = ordered_label,
+    left_pad = function(ctx)
+      return math.max(0, 3 + 4 * (ctx.level - 1) - ctx.column - label_width(ctx))
+    end,
+  },
+}
+
+-- A Slack draft's window: *bold* and _italic_ (the query's captures) with
+-- Markdown's italic off, and Slack's blue for mentions, channels and links
+local slack_ns = vim.api.nvim_create_namespace('draft_beside_slack')
+vim.api.nvim_set_hl(slack_ns, '@markup.italic', { italic = false })
+vim.api.nvim_set_hl(slack_ns, '@slack.bold', { bold = true })
+vim.api.nvim_set_hl(slack_ns, '@slack.italic', { italic = true })
+vim.api.nvim_set_hl(slack_ns, 'DraftBesideMention', { fg = '#1d9bd1', bg = '#1b2b36' })
+vim.api.nvim_set_hl(slack_ns, 'DraftBesideUrl', { fg = '#1d9bd1', underline = true })
+
+-- ── tokens: URLs, mentions, channels, emoji names ──────────────────────────
+-- The raw view colours them with regex syntax (look.lua), which the rendered
+-- view turns off; here they are found again, outside code.
+local CODE = { code_span = true, fenced_code_block = true, indented_code_block = true }
+
+local function in_code(buf, row, col)
+  for _, injections in ipairs({ true, false }) do
+    local node = vim.treesitter.get_node({ bufnr = buf, pos = { row, col }, ignore_injections = injections })
+    while node do
+      if CODE[node:type()] then
+        return true
+      end
+      node = node:parent()
+    end
+  end
+  return false
+end
+
+-- A line's tokens as { from, to, group } (byte columns from 0, end exclusive)
+function M.tokens(buf, row, line, slack)
+  local found = {}
+  local function add(from, to, group)
+    if not in_code(buf, row, from) then
+      found[#found + 1] = { from, to, group }
+    end
+  end
+  -- @mention and #channel start a word
+  local function word(from)
+    return from == 1 or line:sub(from - 1, from - 1):match('[%s(]') ~= nil
+  end
+  for from, url in line:gmatch('()(https?://%S+)') do
+    add(from - 1, from - 1 + #url:gsub('[.,;:!?)]+$', ''), 'DraftBesideUrl')
+  end
+  for from, to in line:gmatch('()@[%w._-]+()') do
+    if word(from) then
+      add(from - 1, to - 1, 'DraftBesideMention')
+    end
+  end
+  if slack then
+    for from, to in line:gmatch('()#[%w._-]+()') do
+      if word(from) then
+        add(from - 1, to - 1, 'DraftBesideMention')
+      end
+    end
+    for from, to in line:gmatch('():[%l%d_+-]+:()') do
+      add(from - 1, to - 1, 'DraftBesideSlackEmoji')
+    end
+  end
+  return found
+end
+
+local tokens_ns = vim.api.nvim_create_namespace('draft_beside_tokens')
+vim.api.nvim_set_decoration_provider(tokens_ns, {
+  on_win = function(_, _, buf)
+    return M.on and buf == d.buf
+  end,
+  on_line = function(_, _, buf, row)
+    local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+    for _, t in ipairs(M.tokens(buf, row, line, M.kind() == 'slack')) do
+      vim.api.nvim_buf_set_extmark(buf, tokens_ns, row, t[1],
+        { end_col = t[2], hl_group = t[3], priority = 150, ephemeral = true })
+    end
+  end,
+})
+
+-- ── render-markdown's hooks (our changes, see VENDORED.md) ─────────────────
+-- A table row too wide for the window is redrawn from the plugin's own list
+-- of highlights and inline marks; these add the tokens and the ⟦notes⟧ with
+-- their mascots to it.
+local function extra_highlights(buf, add)
+  if buf ~= d.buf then
+    return
+  end
+  local slack = M.kind() == 'slack'
+  for row, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+    for _, t in ipairs(M.tokens(buf, row - 1, line, slack)) do
+      add(row - 1, t[1], t[2], t[3])
+    end
+  end
+  -- The notes' ranges, split by line as the plugin takes them
+  for _, s in ipairs((notes.marks(buf))) do
+    for row = s[1], s[3] do
+      local from = row == s[1] and s[2] or 0
+      local to = row == s[3] and s[4] or #vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+      add(row, from, to, s[5])
+    end
+  end
+end
+
+local function note_mascots(buf, add)
+  if buf ~= d.buf then
+    return
+  end
+  local _, mascots = notes.marks(buf)
+  local mascot = #mascots > 0 and notes.marker()
+  for _, m in ipairs(mascots) do
+    add(m[1], m[2], mascot)
+  end
+end
+
+-- Loads the plugin once. Its plugin/ file attaches to the current buffer, so
+-- it runs from the draft's.
+local function load()
+  if plugin then
+    return plugin
+  end
+  vim.opt.runtimepath:append(d.root .. '/nvim/vendor/render-markdown.nvim')
+  vim.g.render_markdown_config = CONFIG
+  local ok, err = pcall(vim.api.nvim_buf_call, d.buf, function()
+    vim.cmd.runtime('plugin/render-markdown.lua')
+  end)
+  if not ok then
+    d.warn('Preview failed to load: ' .. tostring(err))
+    return nil
+  end
+  plugin = require('render-markdown')
+  require('render-markdown.request.highlights').extra = extra_highlights
+  require('render-markdown.request.inline').extra = note_mascots
+  return plugin
+end
+
+-- How the draft renders: 'markdown', 'slack', or nil for plain text
+function M.kind()
+  if d.markdown() then
+    return 'markdown'
+  elseif d.dest() == 'slack' then
+    return 'slack'
+  end
+end
+
+-- look.setup switches the buffer between treesitter (rendered) and Vim's
+-- regex syntax (raw) by M.on
+function M.set(on)
+  local kind = M.kind()
+  if not kind or not load() then
+    return
+  end
+  M.on = on
+  require('draft_beside.look').setup(d.buf)
+  vim.api.nvim_buf_call(d.buf, function()
+    plugin.set_buf(on)
+  end)
+  local ns = on and kind == 'slack' and slack_ns or 0
+  for _, win in ipairs(d.wins()) do
+    vim.api.nvim_win_set_hl_ns(win, ns)
+  end
+  vim.cmd.redrawtabline()
+end
+
+function M.start()
+  if M.kind() then
+    M.set(true)
+  end
+end
+
+function M.toggle()
+  if not M.kind() then
+    d.warn('Preview is for Markdown and Slack drafts')
+    return
+  end
+  M.set(not M.on)
+end
+
+return M

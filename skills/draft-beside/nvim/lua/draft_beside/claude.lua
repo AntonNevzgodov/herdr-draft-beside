@@ -1,5 +1,5 @@
 -- Everything between the draft and Claude: sending through bridge.sh, Claude's
--- status from `bridge.sh watch`, the working box, replies, reloads and preview
+-- status from `bridge.sh watch`, the working box, replies and reloads
 local d = require('draft_beside.draft')
 local box = require('draft_beside.box')
 local look = require('draft_beside.look')
@@ -41,23 +41,16 @@ end
 
 -- Orange box with "✻ Working… (12s)" while Claude works on this draft's request
 function M.spin()
-  local line, state
-  -- Preview hides Claude's pane, so an approval prompt there must show here
-  if d.preview_on and M.agent_state == 'blocked' then
-    line = { { '⚠', 'DraftBesideBox' }, { ' ' }, { 'Claude needs your approval · Ctrl+P to show it', 'DraftBesideBoxText' } }
-    state = 'fail'
-  elseif M.input_open or spin_hold or not awaiting or M.agent_state ~= 'working' then
+  if M.input_open or spin_hold or not awaiting or M.agent_state ~= 'working' then
     spin_close()
     return
-  else
-    line = { { '✻', 'DraftBesideBox' }, { ' ' }, { 'Working… (' .. elapsed(os.time() - work_start) .. ')', 'DraftBesideBoxText' } }
-    state = 'working'
-    if not spin_tick then
-      spin_tick = uv.new_timer()
-      spin_tick:start(1000, 1000, vim.schedule_wrap(function()
-        M.spin()
-      end))
-    end
+  end
+  local line = { { '✻', 'DraftBesideBox' }, { ' ' }, { 'Working… (' .. elapsed(os.time() - work_start) .. ')', 'DraftBesideBoxText' } }
+  if not spin_tick then
+    spin_tick = uv.new_timer()
+    spin_tick:start(1000, 1000, vim.schedule_wrap(function()
+      M.spin()
+    end))
   end
   -- Fixed minimum width, so the box is the same in every draft and doesn't
   -- twitch as the timer grows
@@ -65,9 +58,9 @@ function M.spin()
   if box.valid(spin) then
     box.render(spin, { line }, minw)
   else
-    spin = box.open({ lines = { line }, minwidth = minw, zindex = 50, state = state })
+    spin = box.open({ lines = { line }, minwidth = minw, zindex = 50, state = 'working' })
   end
-  box.set_state(spin, state)
+  box.set_state(spin, 'working')
 end
 
 local function set_state(state)
@@ -303,24 +296,7 @@ function M.on_write(buf)
   end
 end
 
--- ── preview ────────────────────────────────────────────────────────────────
-function M.toggle_preview()
-  if not d.markdown() then
-    d.warn('Preview is for Markdown drafts')
-    return
-  end
-  local self = vim.env.HERDR_PANE_ID or ''
-  if d.agent == '' or self == '' then
-    d.warn('Preview needs herdr and a linked Claude pane')
-    return
-  end
-  M.autosave()
-  local args = vim.fn.filereadable(d.side_file('preview')) == 1 and { 'off', d.path() }
-    or { 'on', d.path(), d.agent, self }
-  vim.system(vim.list_extend({ 'bash', d.script('preview.sh') }, args), { stdout = false, stderr = false })
-end
-
--- ── polling: Claude's edits, replies and preview state ─────────────────────
+-- ── polling: Claude's edits and replies ───────────────────────────────────
 local reply_mtime
 M.reloaded = false
 
@@ -359,12 +335,6 @@ function M.poll()
     check_reload()
   end
   look.spacer()
-  local p = vim.fn.filereadable(d.side_file('preview')) == 1
-  if p ~= d.preview_on then
-    d.preview_on = p
-    vim.cmd.redrawtabline()
-    M.spin()
-  end
   local m = mtime(d.side_file('reply'))
   if reply_mtime == nil then
     reply_mtime = m

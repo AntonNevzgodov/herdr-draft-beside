@@ -1,6 +1,6 @@
 -- The draft's own keys, added to modeless editing's key table: Claude
 -- (Option+Enter asks or notes, Option+R shows the last reply again,
--- Shift+Option+Enter inserts a ⟦note⟧ to Claude) and the Markdown preview;
+-- Shift+Option+Enter inserts a ⟦note⟧ to Claude) and the rendered view;
 -- and the keys of the ask box.
 local modeless = require('modeless')
 local edit = require('modeless.edit')
@@ -20,7 +20,7 @@ function M.setup()
     claude.show_reply(0)
   end)
   local preview = cmd(function()
-    claude.toggle_preview()
+    require('draft_beside.preview').toggle()
   end)
   local open_ask = cmd(function()
     ask.open(true)

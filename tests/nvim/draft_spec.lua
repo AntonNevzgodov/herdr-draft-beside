@@ -27,8 +27,10 @@ local sent = {}
 claude.send = function(msg)
   sent[#sent + 1] = msg
 end
+local preview = require('draft_beside.preview')
+local real_toggle = preview.toggle
 local previews = 0
-claude.toggle_preview = function()
+preview.toggle = function()
   previews = previews + 1
 end
 -- First poll notes the reply file's state
@@ -1153,4 +1155,169 @@ T.test('github, commit, prompt and notion destinations: label, icon, Markdown', 
     T.eq(1, vim.fn.filereadable(root .. '/assets/logos/' .. f .. '.png'), f .. '.png')
   end
 end)
+
+-- ── the preview (vendored render-markdown.nvim) ────────────────────────────
+local rm_ns = api.nvim_create_namespace('render-markdown.nvim')
+local slack_ns = api.nvim_create_namespace('draft_beside_slack')
+
+-- Runs fn with the real toggle on this draft: a Slack draft, or one taken as
+-- `as` ('markdown', 'email'). Afterwards the preview is off and the draft's
+-- look restored.
+local function with_preview(as, fn)
+  local real_markdown, real_dest = d.markdown, d.dest
+  if as == 'markdown' then
+    d.markdown = function()
+      return true
+    end
+  elseif as then
+    d.dest = function()
+      return as
+    end
+  end
+  local ok, err = pcall(fn)
+  if preview.on then
+    preview.set(false)
+  end
+  d.markdown, d.dest = real_markdown, real_dest
+  require('draft_beside.look').setup(d.buf)
+  assert(ok, err)
+end
+
+local function rendered_marks()
+  T.wait(50)
+  return #api.nvim_buf_get_extmarks(d.buf, rm_ns, 0, -1, {})
+end
+
+T.test('Preview: Markdown and Slack drafts open rendered, others raw', function()
+  for as, want in pairs({ markdown = true, slack = true, email = false }) do
+    with_preview(as ~= 'slack' and as or nil, function()
+      preview.start()
+      T.eq(want, preview.on, as)
+    end)
+  end
+end)
+
+T.test('Preview: Ctrl+P renders in place and switches back', function()
+  with_preview('markdown', function()
+    T.set('# Title\n\nSome `code` and **bold** text.\n\n- one\n- two|')
+    real_toggle()
+    T.eq(true, preview.on, 'on')
+    T.eq(true, rendered_marks() > 0, 'rendered')
+    T.eq(true, vim.treesitter.highlighter.active[d.buf] ~= nil, 'treesitter highlighting while rendered')
+    T.eq(true, require('draft_beside.look').header():find('◉ preview', 1, true) ~= nil, 'header marker')
+    T.expect('# Title\n\nSome `code` and **bold** text.\n\n- one\n- two|', 'text and cursor')
+    real_toggle()
+    T.eq(false, preview.on, 'off')
+    T.eq(0, rendered_marks(), 'raw again')
+    T.eq(true, vim.treesitter.highlighter.active[d.buf] == nil, 'regex syntax again')
+    T.eq('markdown', vim.bo[d.buf].syntax, 'syntax')
+  end)
+end)
+
+T.test('Preview: Slack drafts render like Markdown, with *text* bold and _text_ italic', function()
+  local function captures(col)
+    vim.treesitter.get_parser(d.buf):parse(true)
+    return vim.tbl_map(function(c)
+      return c.capture
+    end, vim.treesitter.get_captures_at_pos(d.buf, 0, col))
+  end
+  with_preview(nil, function()
+    T.set('a *bold* and _it_ and `code`\nx|')
+    real_toggle()
+    T.eq(true, rendered_marks() > 0, 'rendered')
+    T.eq(slack_ns, api.nvim_get_hl_ns({ winid = draft_win }), "the Slack window's highlights")
+    T.eq(true, vim.tbl_contains(captures(3), 'slack.bold'), '*bold* captured as bold')
+    T.eq(true, vim.tbl_contains(captures(14), 'slack.italic'), '_it_ captured as italic')
+    T.eq(true, api.nvim_get_hl(slack_ns, { name = '@slack.bold' }).bold, 'bold look')
+    T.eq(true, api.nvim_get_hl(slack_ns, { name = '@slack.italic' }).italic, 'italic look')
+    T.eq(nil, api.nvim_get_hl(slack_ns, { name = '@markup.italic' }).italic, "Markdown's italic off")
+    real_toggle()
+    T.eq(0, api.nvim_get_hl_ns({ winid = draft_win }), 'global highlights again')
+  end)
+end)
+
+T.test('Preview: nested lists as in Slack: labels by depth across kinds, text at a column per depth', function()
+  local lines = {
+    '- one', '  1. two', '  2. two', '     - three', '       1. four', '', '3. three', '4. four', '   1. a', '      1. i', '      2. ii', '', 'x',
+  }
+  with_preview('markdown', function()
+    api.nvim_buf_set_lines(d.buf, 0, -1, false, lines)
+    api.nvim_win_set_cursor(draft_win, { #lines, 0 })
+    real_toggle()
+    T.wait(50)
+    local labels = {}
+    for _, m in ipairs(api.nvim_buf_get_extmarks(d.buf, rm_ns, 0, -1, { details = true })) do
+      local text = m[4].virt_text and m[4].virt_text[1][1]
+      if text and text:match('%S') then
+        labels[#labels + 1] = (m[2] + 1) .. ':' .. vim.trim(text)
+      end
+    end
+    T.eq({ '1:●', '2:a.', '3:b.', '4:■', '5:1.', '7:3.', '8:4.', '9:a.', '10:i.', '11:ii.' }, labels, 'labels')
+    -- Where each item's text starts on screen, read from the screen cells
+    -- (screenpos() doesn't count the markers a wider label hides)
+    vim.cmd('redraw')
+    local info = vim.fn.getwininfo(draft_win)[1]
+    local columns = {}
+    for row, line in ipairs(lines) do
+      local text = line:match('^%s*[-*+]%s+(.*)') or line:match('^%s*%d+[.)]%s+(.*)')
+      if text then
+        local screen_row = vim.fn.screenpos(draft_win, row, 1).row
+        local cells = {}
+        for col = info.wincol + info.textoff, info.wincol + info.width - 1 do
+          cells[#cells + 1] = vim.fn.screenstring(screen_row, col)
+        end
+        local shown = table.concat(cells):gsub('%s+$', '')
+        columns[#columns + 1] = vim.fn.strchars(shown) - vim.fn.strchars(text)
+      end
+    end
+    T.eq({ 3, 7, 7, 11, 15, 3, 3, 7, 11, 11 }, columns, 'text columns')
+  end)
+end)
+
+T.test('Preview: URLs, mentions, channels and emoji names keep their colours, outside code', function()
+  with_preview(nil, function()
+    T.set('see https://x.io/a, @anton in #general :wave: `@not` mail@x.io\nx|')
+    real_toggle()
+    local line = api.nvim_buf_get_lines(d.buf, 0, 1, false)[1]
+    local found = vim.tbl_map(function(t)
+      return line:sub(t[1] + 1, t[2]) .. ' ' .. t[3]
+    end, preview.tokens(d.buf, 0, line, true))
+    T.eq({
+      'https://x.io/a DraftBesideUrl',
+      '@anton DraftBesideMention',
+      '#general DraftBesideMention',
+      ':wave: DraftBesideSlackEmoji',
+    }, found, 'tokens')
+    T.eq('#1d9bd1', ('#%06x'):format(api.nvim_get_hl(slack_ns, { name = 'DraftBesideMention' }).fg), "Slack's blue")
+  end)
+end)
+
+T.test('Preview: a table row too wide for the window keeps its ⟦note⟧ with mascot, and its mention', function()
+  -- The text of the redrawn cells' chunks carrying a highlight group
+  local function chunks_with(group)
+    local found = {}
+    for _, m in ipairs(api.nvim_buf_get_extmarks(d.buf, rm_ns, 0, -1, { details = true })) do
+      for _, line in ipairs(m[4].virt_lines or {}) do
+        for _, chunk in ipairs(line) do
+          if vim.tbl_contains(type(chunk[2]) == 'table' and chunk[2] or { chunk[2] }, group) then
+            found[#found + 1] = vim.trim(chunk[1])
+          end
+        end
+      end
+    end
+    return found
+  end
+  with_preview('markdown', function()
+    -- Set directly: T.set reads | as the cursor
+    api.nvim_buf_set_lines(d.buf, 0, -1, false,
+      { '| Key | Does |', '|---|---|', '| a | ' .. string.rep('word ', 30) .. '⟦a note⟧ @anton end |', '', 'x' })
+    api.nvim_win_set_cursor(draft_win, { 5, 0 })
+    real_toggle()
+    T.wait(50)
+    T.eq({ '✻', 'a note' }, chunks_with('DraftBesideNote'), 'mascot and note text in the redrawn cell')
+    T.eq({ '⟦', '⟧' }, chunks_with('DraftBesideNoteBracket'), 'brackets in the redrawn cell')
+    T.eq({ '@anton' }, chunks_with('DraftBesideMention'), 'mention in the redrawn cell')
+  end)
+end)
+
 T.run('draft client')

@@ -12,8 +12,6 @@ M.data = ((xdg_data and xdg_data ~= '') and xdg_data or (vim.env.HOME .. '/.loca
 -- The draft's buffer; floats have their own scratch buffers, so everything
 -- that reads or writes the draft goes through this one
 M.buf = nil
--- preview.sh keeps .<draft name>.preview while glow stands in for Claude's pane
-M.preview_on = false
 
 -- The destinations, from assets/destinations.json (shared with the scripts):
 -- name -> { label, colour }, plus each one's icon and whether it is written
@@ -64,7 +62,7 @@ function M.dest()
   return M.name():match('^%S+') or ''
 end
 
--- .<draft name>.<ext> next to the draft (reply, preview)
+-- .<draft name>.<ext> next to the draft (the reply)
 function M.side_file(ext)
   return vim.fn.fnamemodify(M.path(), ':h') .. '/.' .. M.name() .. '.' .. ext
 end

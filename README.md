@@ -33,7 +33,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 | `Ctrl+S` / `Cmd+S` | Ask Claude to look at your edits |
 | `Shift+Option+Enter` | Insert a note to Claude, shown in Claude's orange after the mascot (wraps a selection); Claude acts on it at the next save and removes it |
 | `Ctrl+Z` / `Cmd+Z` | Undo, including Claude's edits |
-| `Ctrl+P` | Rendered Markdown preview (Linear, GitHub, Notion and prompt drafts) |
+| `Ctrl+P` | Switch between the rendered view, which Markdown (Linear, GitHub, Notion, prompt) and Slack drafts open in, and the raw text |
 | `Ctrl+Q` | Close the draft (saves first) |
 
 ## Requirements
@@ -43,7 +43,8 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 - A terminal that passes Cmd and Option keys through to herdr (tested with [Ghostty](https://ghostty.org); see [Terminal setup](#terminal-setup))
 - macOS for the email destination (`pbcopy`)
 - For the finishing steps: the Slack, Linear and Notion Claude connectors for those destinations, and the [GitHub CLI](https://cli.github.com) (`gh`) for GitHub
-- Optional: [glow](https://github.com/charmbracelet/glow) for the preview; a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick and Python 3 to build the mascot
+- For the preview's link and checkbox icons, the [Nerd Font](https://www.nerdfonts.com) symbols (Ghostty and kitty include them)
+- Optional: a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; ImageMagick and Python 3 to build the mascot
 
 ## Install
 
@@ -84,7 +85,7 @@ Ask Claude to draft something together, for example "draft beside: a reply in #g
 
 The first time, the pane may say that it needs Neovim 0.12 or newer or `jq`. Press Enter and Claude installs what's missing (with Homebrew on macOS); the editor opens by itself once it's there. Esc closes the pane instead.
 
-Once after that, the pane offers the optional extras that aren't set up yet, as a checklist with everything ticked: Claude's mascot, the services' own icons (see [Mascot](#mascot) and [Icons](#icons)) and glow for the Markdown preview. ↑/↓ and Space change the selection, Enter has Claude set up the ticked ones and the editor opens with them, Esc opens the draft without them. Either way it doesn't ask again.
+Once after that, the pane offers the optional extras that aren't set up yet, as a checklist with everything ticked: Claude's mascot and the services' own icons (see [Mascot](#mascot) and [Icons](#icons)). ↑/↓ and Space change the selection, Enter has Claude set up the ticked ones and the editor opens with them, Esc opens the draft without them. Either way it doesn't ask again.
 
 ## Icons
 
@@ -119,4 +120,4 @@ tests/nvim/run.sh
 
 ## License
 
-MIT
+MIT. The editor includes a modified copy of [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim) (MIT, by MeanderingProgrammer) in `skills/draft-beside/nvim/vendor/render-markdown.nvim`, with its LICENSE; `VENDORED.md` there says what we changed.

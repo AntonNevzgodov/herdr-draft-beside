@@ -4,7 +4,7 @@ What an editor needs to do to be the user's side of a draft. `skills/draft-besid
 
 ## Start-up
 
-`scripts/open-draft.sh` opens a herdr pane beside Claude running `scripts/launch.sh`, which shows the destination's icon, name and "Loading…" and then replaces itself with the editor (first it offers to have Claude install jq or Neovim when they're missing, and once a checklist of the optional mascot, service icons and glow), so quitting the editor closes the pane. The editor gets:
+`scripts/open-draft.sh` opens a herdr pane beside Claude running `scripts/launch.sh`, which shows the destination's icon, name and "Loading…" and then replaces itself with the editor (first it offers to have Claude install jq or Neovim when they're missing, and once a checklist of the optional mascot and service icons), so quitting the editor closes the pane. The editor gets:
 
 - the draft file as its argument: `<dir>/<name>.md`, where `<name>` starts with the destination, one of the keys of `assets/destinations.json` (label, colour, icon and whether it is Markdown), for example `slack #general (release notes).md`
 - `DRAFT_AGENT_PANE`: Claude's herdr pane ID
@@ -65,12 +65,7 @@ Claude answers each `[draft]` message in one to three lines, written to `.<name>
 
 ## Preview (Markdown destinations)
 
-For `linear` and `linear-doc` drafts, a key toggles a rendered preview:
-
-- on: `scripts/preview.sh on <draft> "$DRAFT_AGENT_PANE" "$HERDR_PANE_ID"`
-- off: `scripts/preview.sh off <draft>`
-
-While `.<name>.preview` exists next to the draft, the preview is on and Claude's pane is hidden in a side tab. If the status is `blocked` then, tell the user that Claude needs approval and how to show its pane.
+Markdown drafts (`markdown` in `assets/destinations.json`) and Slack drafts open in a rendered view of the text, and a key switches between it and the raw text, in place, keeping the scroll and cursor; the file doesn't change. The Neovim client draws both with a vendored copy of [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim) (`nvim/vendor/render-markdown.nvim`); for Slack's mrkdwn it shows `*text*` bold rather than italic.
 
 ## Notes to Claude: `⟦…⟧`
 

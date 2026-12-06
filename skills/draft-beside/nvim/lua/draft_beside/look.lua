@@ -124,8 +124,18 @@ function M.setup(buf)
   for _, win in ipairs(d.wins()) do
     vim.wo[win].number = dest == 'linear-doc' or dest == 'notion'
   end
+  local rendered = require('draft_beside.preview').on
   vim.api.nvim_buf_call(buf, function()
-    -- Vim's regex Markdown syntax rather than treesitter, so custom syntax matches apply
+    -- The rendered view: treesitter, whose highlighting render-markdown.nvim
+    -- conceals inline markup through
+    if rendered then
+      if vim.bo.filetype ~= 'markdown' then
+        vim.bo.filetype = 'markdown'
+      end
+      pcall(vim.treesitter.start, buf, 'markdown')
+      return
+    end
+    -- The raw view: Vim's regex syntax, so the custom matches below apply
     pcall(vim.treesitter.stop, buf)
     if d.markdown(dest) then
       if vim.bo.filetype ~= 'markdown' then
@@ -200,6 +210,37 @@ function M.setup(buf)
     hi! link ModelessFindText DraftBesideBoxText
     hi! link ModelessFindCount DraftBesideHeadDim
     hi ModelessFindCurrent cterm=NONE gui=NONE guifg=#1c1c1c guibg=#d77757
+    " The rendered view (render-markdown.nvim on treesitter's highlighting),
+    " with no orange: that is Claude's
+    hi @markup.heading cterm=bold gui=bold guifg=#e0e2ea
+    hi @markup.strong cterm=bold gui=bold
+    hi @markup.italic cterm=italic gui=italic
+    hi @markup.strikethrough cterm=strikethrough gui=strikethrough
+    hi @markup.raw guifg=#d7af87
+    hi @markup.raw.block guifg=#c8ccd4
+    hi @markup.link guifg=#87afd7
+    hi @markup.link.label guifg=#87afd7 cterm=underline gui=underline
+    hi @markup.link.url guifg=#87afd7 cterm=underline gui=underline
+    hi @markup.list guifg=#b0b4bc
+    hi @markup.quote guifg=#9a9fab cterm=italic gui=italic
+    hi @punctuation.special guifg=#7a7f8a
+    hi RenderMarkdownH1 cterm=bold gui=bold guifg=#e0e2ea
+    hi RenderMarkdownH2 cterm=bold gui=bold guifg=#87afd7
+    hi RenderMarkdownH3 cterm=bold gui=bold guifg=#8ec07c
+    hi RenderMarkdownH4 cterm=bold gui=bold guifg=#b0b4bc
+    hi RenderMarkdownH5 cterm=bold gui=bold guifg=#b0b4bc
+    hi RenderMarkdownH6 cterm=bold gui=bold guifg=#b0b4bc
+    hi RenderMarkdownCode guibg=#23252c
+    hi RenderMarkdownCodeInline guifg=#d7af87 guibg=#2a2c34
+    hi RenderMarkdownCodeInfo guifg=#7a7f8a
+    hi RenderMarkdownBullet guifg=#b0b4bc
+    hi RenderMarkdownDash guifg=#3b3f4a
+    hi RenderMarkdownQuote guifg=#5a5f6a
+    hi RenderMarkdownLink guifg=#87afd7
+    hi RenderMarkdownTableHead cterm=bold gui=bold guifg=#e0e2ea
+    hi RenderMarkdownTableRow guifg=#3b3f4a
+    hi RenderMarkdownUnchecked guifg=#7a7f8a
+    hi RenderMarkdownChecked guifg=#8ec07c
   ]=])
   M.spacer()
   M.show_spacer(false)
@@ -228,7 +269,7 @@ function M.header()
   local text = #parts == 2 and ('%#DraftBesideHeadText#' .. parts[1] .. dot .. parts[2])
     or ('%#DraftBesideHeadText#' .. table.concat(parts, ' '))
   return '%#DraftBesideHead# ' .. icon .. label .. (#parts == 0 and '' or dot .. text)
-    .. '%<%=%#DraftBesideHead#' .. (d.preview_on and '◉ preview ' or '')
+    .. '%<%=%#DraftBesideHead#' .. (require('draft_beside.preview').on and '◉ preview ' or '')
 end
 
 function M.status()
@@ -236,7 +277,7 @@ function M.status()
   if d.valid() then
     chars = vim.fn.strchars(table.concat(vim.api.nvim_buf_get_lines(d.buf, 0, -1, false), '\n'))
   end
-  local keys = '⌥⏎ claude  ⇧⌥⏎ note  ⌥R reply  ' .. (d.markdown() and '^P preview  ' or '') .. '^S look '
+  local keys = '⌥⏎ claude  ⇧⌥⏎ note  ⌥R reply  ' .. (require('draft_beside.preview').kind() and '^P preview  ' or '') .. '^S look '
   local width = vim.api.nvim_win_get_width(vim.g.statusline_winid or 0)
   local hints = width >= vim.fn.strdisplaywidth(keys) + 20 and keys or ''
   -- The fill between the parts is the 'stl' fillchar, so the line reads as a border

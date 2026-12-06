@@ -34,11 +34,11 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 1. Write the initial content (or nothing) to `<scratchpad>/<file name>`.
 2. Run `"${CLAUDE_SKILL_DIR}/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. A missing jq or Neovim is handled in the pane itself.
 3. With several drafts open, say which pane holds which.
-4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to Claude, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = preview (Markdown drafts).
+4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to Claude, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes Claude's edits, `Ctrl+P` = raw text / rendered view (Markdown and Slack drafts).
 
 If the user asks for the services' real icons or logos, say it downloads their site icons onto this machine, and after a yes run `"${CLAUDE_SKILL_DIR}/scripts/fetch-icons.sh"` (`--remove` restores the generic icons). Likewise for the mascot: if the user asks for it, say it downloads the Claude emoji from slackmojis.com onto this machine (needs ImageMagick), and after a yes run `"${CLAUDE_SKILL_DIR}/scripts/fetch-mascot.sh"` (`--remove` deletes it). Open drafts show either once reopened.
 
-`Ctrl+P` (Markdown drafts: Linear, GitHub, Notion, prompt) swaps this pane for a glow preview and parks Claude in a side tab, where it keeps working; `Ctrl+P` again or `q` in glow brings it back. While `.<name>.preview` exists, don't open new drafts.
+Markdown drafts (Linear, GitHub, Notion, prompt) and Slack drafts open in a rendered view of the text, and `Ctrl+P` switches between it and the raw text, in place; the file doesn't change, and Claude's edits show in either view.
 
 ## Messages from the editor
 
@@ -46,7 +46,7 @@ If the user asks for the services' real icons or logos, say it downloads their s
 - `[draft] ask "<name>" <where> («<quote>»): <request>`: about that passage. `<where>` is `line L:C1-C2`, `lines L1:C1-L2:C2` (columns in characters) or `lines A-B`; positions can shift, so find the passage by the quote (the selected text, lines joined with ` ⏎ `, cut at 160 characters).
 - `[draft] note "<name>": <request>`: about the whole draft.
 - `[draft] setup "<name>": <what's missing>`: the draft's pane needs jq and/or Neovim 0.12 or newer and the user pressed Enter to have Claude install them, which is their go-ahead. On macOS install what's missing with `brew install jq neovim` (or `brew upgrade neovim`); without Homebrew, say how to install it. The pane starts the editor by itself once all is there; confirm in chat, no reply file.
-- `[draft] extras "<name>": <what they want>`: on its one-time checklist the user ticked some of Claude's mascot, the services' own icons and glow, and pressed Enter, which is their go-ahead. For the mascot run `"${CLAUDE_SKILL_DIR}/scripts/fetch-mascot.sh"` (it needs ImageMagick: install it first if `magick` is missing, `brew install imagemagick` on macOS); for the icons run `"${CLAUDE_SKILL_DIR}/scripts/fetch-icons.sh"`; for glow run `brew install glow` (without Homebrew, say how to install it). The pane starts the editor by itself once they're there; confirm in chat, no reply file.
+- `[draft] extras "<name>": <what they want>`: on its one-time checklist the user ticked Claude's mascot and/or the services' own icons, and pressed Enter, which is their go-ahead. For the mascot run `"${CLAUDE_SKILL_DIR}/scripts/fetch-mascot.sh"` (it needs ImageMagick: install it first if `magick` is missing, `brew install imagemagick` on macOS); for the icons run `"${CLAUDE_SKILL_DIR}/scripts/fetch-icons.sh"`. The pane starts the editor by itself once they're there; confirm in chat, no reply file.
 
 The file is `<scratchpad>/<name>.md`. "Edited" or "look" in chat counts as a save.
 
@@ -60,7 +60,7 @@ The file is `<scratchpad>/<name>.md`. "Edited" or "look" in chat counts as a sav
 
 Never publish on your own: "send it", "post it", "ship it" and the like mean the Finish step above; anything more needs a clear yes. While the draft still contains `⟦` or `⟧`, don't finish: tell the user.
 
-- **Slack:** replace each `@Name` with `<@USER_ID>` (`slack_search_users`), save with `slack_send_message_draft` (load it via ToolSearch), then give the link `slack://channel?team=<TEAM_ID>&id=<CHANNEL_ID>`, adding `&message=<thread_ts>` for a thread reply. `<TEAM_ID>` (T…) is in the Slack app's `~/Library/Application Support/Slack/storage/root-state.json` (`workspaces`). Post for real only after a clear yes.
+- **Slack:** `slack_send_message_draft` (load it via ToolSearch) reads standard Markdown, not mrkdwn, so convert a copy of the text first: `*bold*` → `**bold**`, `~strike~` → `~~strike~~`, and a `*` that isn't bold escaped (`2\*3`); `_italic_`, code, quotes and lists stay. Replace each `@Name` with `<@USER_ID>` (`slack_search_users`) and each `#channel` with `<#CHANNEL_ID>` (`slack_search_channels`). Save it with `slack_send_message_draft` (a DM's channel is the user's ID), then give the link `slack://channel?team=<TEAM_ID>&id=<CHANNEL_ID>`, adding `&message=<thread_ts>` for a thread reply. `<TEAM_ID>` (T…) is in the Slack app's `~/Library/Application Support/Slack/storage/root-state.json` (`workspaces`). Post for real only after a clear yes.
 - **Linear:** ask "Post this as a comment on ENG-123?" (or, for a doc, where it belongs) and call `save_comment` / `save_document` only after a yes; then give the link.
 - **Email:** `pbcopy` the body and give `To:`/`Cc:`/`Subject:` in one line.
 - **GitHub:** ask first, then `gh issue comment 42 -R owner/repo --body-file <file>` for a comment (issues and PRs alike), `gh pr edit 42 -R owner/repo --body-file <file>` for a PR description, or for a new issue `gh issue create -R owner/repo --title "<title>" --body-file <file>` (the title from the file name unless the user gives one); then give the link.
