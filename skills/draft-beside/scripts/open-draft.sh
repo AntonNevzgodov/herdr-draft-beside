@@ -57,8 +57,8 @@ fi
 target="$agent_pane" direction=right
 if command -v jq >/dev/null; then
   # The environment's $HERDR_TAB_ID can disagree with the pane's current tab,
-  # and under Codex belongs to another pane, so the pane's workspace and tab
-  # come from herdr
+  # and under Codex's daemon can belong to another pane, so the pane's
+  # workspace and tab come from herdr
   read -r workspace tab < <(herdr pane get "$agent_pane" | jq -r '.result.pane | "\(.workspace_id) \(.tab_id)"')
   panes_json=$(herdr pane list --workspace "$workspace")
   draft_panes=$(jq -r --arg tab "$tab" \

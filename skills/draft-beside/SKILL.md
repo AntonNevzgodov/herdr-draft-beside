@@ -44,7 +44,7 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 ## Opening
 
 1. Write the initial content (or nothing) to `<drafts>/<file name>`.
-2. Run `"<skill>/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. A missing jq or Neovim, and the one-time offer of optional extras, are handled in the pane itself: the editor opens once the user has answered. If it can't tell which pane you run in (Codex), ask the user and run it again with `DRAFT_AGENT_PANE=<pane id>` in front.
+2. Run `"<skill>/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. A missing jq or Neovim, and the one-time offer of optional extras, are handled in the pane itself: the editor opens once the user has answered. If it can't tell which pane you run in (Codex: several Codex panes at work in this directory), ask the user which pane is yours and run it again with `DRAFT_AGENT_PANE=<pane id>` in front. Don't take the ID from your own `$HERDR_PANE_ID`: under Codex's shared daemon it can be another pane's.
 3. With several drafts open, say which pane holds which.
 4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to you, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes your edits, `Option+M` = rich / text mode (Markdown and Slack drafts).
 

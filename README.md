@@ -85,7 +85,14 @@ Then, in Codex:
 
 - **Trust the plugin's hooks.** Codex runs a plugin's hooks only once you trust them, and asks again after every update. At start it says hooks need review: choose *Review hooks* (or type `/hooks`) and trust the three from `draft-beside@herdr-draft-beside` (`UserPromptSubmit`, `PostToolUse`, `Stop`).
 - **Approve the herdr commands.** Codex's sandbox blocks herdr's socket and the network, so Codex asks before it opens a draft pane (`open-draft.sh`), fetches the mascot or icons, or closes a pane. *Yes, and don't ask again* for `open-draft.sh` saves the question next time.
-- **Optionally, trust herdr's own Codex hook** (`SessionStart`, from `~/.codex/hooks.json`, installed by `herdr integration install codex`). Codex runs every session's commands in one background daemon, whose herdr pane ID is that of the pane that started it, so the scripts can't go by it. With herdr's hook trusted, herdr can tell which pane each Codex session runs in. Without it, `open-draft.sh` takes the one Codex pane at work in the session's directory, and asks to be told (`DRAFT_AGENT_PANE=<pane id>`) when several are.
+- **Which pane is Codex's.** By default Codex runs every session's commands in one shared background daemon, which keeps the herdr pane ID of whichever pane started it ([herdr#4649](https://github.com/herdrdev/herdr/issues/4649)), so `open-draft.sh` can't go by that ID. It takes the Codex pane running `codex resume` for this session, else the one Codex pane at work in the session's directory. When several are at work there, the agent asks you for its pane ID. Nothing to set up for this. Optionally, to have the pane found exactly whatever else is running, turn the daemon off as herdr suggests, in `~/.codex/config.toml`:
+
+  ```toml
+  [features]
+  daemon_auto_start = false
+  ```
+
+  A daemon that's already running keeps serving new sessions until it stops; start Codex with `codex --no-daemon` until then. Codex's remote control needs the daemon, so leave it on if you use that.
 
 As a plain skill: copy or symlink `skills/draft-beside` to `~/.codex/skills/draft-beside`, without hooks as for Claude Code.
 

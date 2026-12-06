@@ -5,6 +5,9 @@
 #   agent    "<kind> <status>" for the pane's agent, optionally followed by
 #            "starting" while it starts up; missing or "none": no agent
 #   agents   the reply to `agent list`, as is (JSON)
+#   process-info/<pane id>
+#            the reply to `pane process-info --pane <pane id>`, as is (JSON);
+#            missing: no such pane
 #   prompts  each prompt sent, one per line (appended)
 #   calls    each command line received, one per line (appended)
 set -uo pipefail
@@ -55,6 +58,14 @@ case "${1:-} ${2:-}" in
     ;;
   "agent list")
     cat "$dir/agents"
+    ;;
+  "pane process-info")
+    info="$dir/process-info/$4"
+    if [[ ! -f "$info" ]]; then
+      printf '{"error":{"code":"pane_not_found","message":"pane %s not found"},"id":"cli:pane:process-info"}\n' "$4" >&2
+      exit 1
+    fi
+    cat "$info"
     ;;
   "agent prompt")
     agent_json "$3" prompt >/dev/null || exit 1
