@@ -1,6 +1,6 @@
 ---
 name: draft-beside
-description: Live co-editing of a draft (Slack message, Linear comment or doc, email, GitHub comment/PR/issue, commit message, prompt for another agent, Notion page, any other text) with the user in an editor pane beside the agent (Claude Code or Codex) inside herdr; the user talks to the agent from the editor. Use whenever the user says "draft beside" (also "draft together"), asks to draft something together in a shared editor, or invokes /draft-beside or $draft-beside.
+description: Co-write a draft (Slack, Linear, email, GitHub, commit message, prompt, Notion, any text) with the user in a shared editor pane beside you in herdr. Use when the user says "draft beside" or "draft together", or asks to draft something together.
 ---
 
 # Draft beside

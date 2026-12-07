@@ -3,7 +3,7 @@
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/draft-reply.sh\" prompt" }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/draft-reply.sh\" prompt", "statusMessage": "draft-beside: note an editor request awaiting a reply" }
         ]
       }
     ],
@@ -11,14 +11,14 @@
       {
         "matcher": "Write|Edit|Bash",
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/draft-reply.sh\" tool" }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/draft-reply.sh\" tool", "statusMessage": "draft-beside: check for the editor's reply file" }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/draft-reply.sh\" stop" }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/draft-reply.sh\" stop", "statusMessage": "draft-beside: ask for any missing editor reply" }
         ]
       }
     ]

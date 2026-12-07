@@ -1,0 +1,3 @@
+interface:
+  display_name: "Draft beside"
+  short_description: "Co-write a draft in an editor pane beside the agent"
