@@ -6,6 +6,29 @@ The editor finds out from herdr which agent it's beside and takes on its name, c
 
 A draft is a chat message, a Linear comment or doc, an email, a GitHub comment, PR description or issue, a commit message, a prompt for another agent, a Notion page, or any other text. The destination sets the formatting and what "finish" means: a saved Slack draft; a Linear comment or document, a GitHub post, a commit, a prompt sent to another herdr agent or a Notion page (each only after you confirm); or the email body or the text on your clipboard. Nothing is sent without you.
 
+## Quick install
+
+Run the agent inside a [herdr](https://herdr.dev) pane. Neovim 0.12+ and `jq` are needed too; the first draft offers to install them.
+
+**Claude Code**, in a session:
+
+```
+/plugin marketplace add AntonNevzgodov/herdr-draft-beside
+/plugin install draft-beside@herdr-draft-beside
+/reload-plugins
+```
+
+**Codex**, in a shell:
+
+```
+codex plugin marketplace add AntonNevzgodov/herdr-draft-beside
+codex plugin add draft-beside@herdr-draft-beside
+```
+
+Then start Codex, choose *Review hooks* (or `/hooks`) and trust the three `draft-beside` hooks.
+
+Then ask the agent to "draft beside: a reply in #general". [Install](#install) has updating, installing as a plain skill and the rest of Codex's setup; [Requirements](#requirements) has the full list.
+
 ## How it works
 
 ```
