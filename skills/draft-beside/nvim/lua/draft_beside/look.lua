@@ -163,7 +163,7 @@ function M.setup(buf)
       vim.cmd([=[
         syntax match DraftBesideSlackBold /\*[^* \t]\([^*]*[^* \t]\)\?\*/
         syntax match DraftBesideSlackItalic /\(^\|\s\)\zs_[^_]\+_\ze\($\|\s\|[[:punct:]]\)/
-        syntax match DraftBesideSlackStrike /\~[^~ ]\([^~]*[^~ ]\)\?\~/
+        syntax match DraftBesideSlackStrike /\(^\|[^[:alnum:]]\)\zs\~[^~[:space:]]\([^~]*[^~[:space:]]\)\?\~\([[:alnum:]]\)\@!/
         syntax match DraftBesideSlackCode /`[^`]\+`/
         syntax region DraftBesideSlackPre start=/```/ end=/```/
         syntax match DraftBesideSlackEmoji /:[a-z0-9_+-]\+:/

@@ -105,6 +105,70 @@ vim.api.nvim_set_hl(mrkdwn_ns, '@mrkdwn.italic', { italic = true })
 vim.api.nvim_set_hl(mrkdwn_ns, 'DraftBesideMention', { fg = '#1d9bd1', bg = '#1b2b36' })
 vim.api.nvim_set_hl(mrkdwn_ns, 'DraftBesideUrl', { fg = '#1d9bd1', underline = true })
 
+-- ── strikethrough: only where Slack or GitHub would strike ─────────────────
+-- The markdown_inline parser takes a ~ after a space as a closing delimiter,
+-- so "~3 and ~4 hours, ~5" reads as struck through from "~4" to "~5". A
+-- strike is real only when its text neither starts nor ends with a space;
+-- in Slack it also stays on one line and its ~s don't touch a letter or
+-- digit outside it ("a~b~c" is plain text there).
+function M.strikes(buf, node)
+  local row, from, erow, to = node:range()
+  local text = vim.treesitter.get_node_text(node, buf)
+  local open, close = #text:match('^~*'), #text:match('~*$')
+  local first, last = text:sub(open + 1, open + 1), text:sub(-close - 1, -close - 1)
+  if first == '' or first:match('%s') or last:match('%s') then
+    return false
+  end
+  if M.kind() ~= 'mrkdwn' then
+    return true
+  end
+  if row ~= erow then
+    return false
+  end
+  local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ''
+  return not line:sub(from, from):match('%w') and not line:sub(to + 1, to + 1):match('%w')
+end
+
+-- A strikethrough, or a delimiter of one, that isn't a real strike: drawn as
+-- plain text with its ~s showing
+local function false_strike(buf, node)
+  if node:type() == 'emphasis_delimiter' then
+    node = node:parent()
+  end
+  return node ~= nil and node:type() == 'strikethrough' and not M.strikes(buf, node)
+end
+
+vim.treesitter.query.add_predicate('draft-beside-styled?', function(match, _, buf, pred)
+  for _, node in ipairs(match[pred[2]] or {}) do
+    if false_strike(buf, node) then
+      return false
+    end
+  end
+  return true
+end, { force = true })
+
+-- Neovim's own markdown_inline highlights with that predicate on the
+-- strikethrough and on the delimiters it conceals; left as they are if the
+-- query's text doesn't have those patterns
+local function guard_strikethrough()
+  local parts = {}
+  for _, file in ipairs(vim.treesitter.query.get_files('markdown_inline', 'highlights')) do
+    local f = io.open(file)
+    if f then
+      parts[#parts + 1] = f:read('*a')
+      f:close()
+    end
+  end
+  local text, strikes = table.concat(parts, '\n'):gsub('%(strikethrough%) @markup%.strikethrough',
+    '((strikethrough) @markup.strikethrough (#draft-beside-styled? @markup.strikethrough))')
+  local concealed
+  text, concealed = text:gsub('(%(emphasis_delimiter%)%s*%]%s*@conceal)', '%1 (#draft-beside-styled? @conceal)')
+  if strikes == 1 and concealed == 1 then
+    vim.treesitter.query.set('markdown_inline', 'highlights', text)
+  end
+end
+guard_strikethrough()
+
 -- ── tokens: URLs, mentions, channels, emoji names ──────────────────────────
 -- Text mode colours them with regex syntax (look.lua), which rich mode turns
 -- off; here they are found again, outside code.

@@ -1245,6 +1245,57 @@ T.test('Rich mode: Slack drafts render like Markdown, with *text* bold and _text
   end)
 end)
 
+T.test('Rich mode: a ~ meaning "about" is no strikethrough; ~text~ still is', function()
+  -- The captures at a column of the line: struck and/or concealed
+  local function at(line, col)
+    T.set(line .. '\nx|')
+    vim.treesitter.get_parser(d.buf):parse(true)
+    local got = {}
+    for _, c in ipairs(vim.treesitter.get_captures_at_pos(d.buf, 0, col)) do
+      got[c.capture] = true
+    end
+    return got['markup.strikethrough'] == true, got['conceal'] == true
+  end
+  local function check(kind, cases)
+    for _, c in ipairs(cases) do
+      local line, col, want = c[1], c[2], c[3]
+      local struck, concealed = at(line, col)
+      T.eq(want, struck, kind .. ' struck at ' .. col .. ': ' .. line)
+      if line:sub(col + 1, col + 1) == '~' then
+        T.eq(want, concealed, kind .. ' ~ concealed at ' .. col .. ': ' .. line)
+      end
+    end
+  end
+  local both = {
+    { 'between ~3 and ~4 hours, ~5 total', 15, false },
+    { 'between ~3 and ~4 hours, ~5 total', 20, false },
+    { 'between ~3 and ~4 hours, ~5 total', 25, false },
+    { 'real ~gone~ here', 5, true },
+    { 'real ~gone~ here', 7, true },
+    { 'real ~gone~ here', 10, true },
+  }
+  with_rich(nil, function()
+    real_toggle()
+    check('slack', both)
+    check('slack', { { 'a~b~c', 1, false }, { 'a~b~c', 2, false } })
+  end)
+  with_rich('markdown', function()
+    real_toggle()
+    check('markdown', both)
+  end)
+end)
+
+T.test('Text mode: Slack strikethrough only around words, not a ~ meaning "about"', function()
+  local function group(line, col)
+    T.set(line .. '|')
+    return vim.fn.synIDattr(vim.fn.synID(1, col, 1), 'name')
+  end
+  T.eq('DraftBesideSlackStrike', group('real ~gone~ here', 8), 'struck')
+  T.eq('', group('between ~3 and ~4 hours, ~5 total', 20), 'about')
+  T.eq('', group('a~b~c', 3), 'inside a word')
+  T.eq('', group('~10min/~20min', 4), 'closing ~ before a digit')
+end)
+
 T.test('Rich mode: nested lists as in Slack: labels by depth across kinds, text at a column per depth', function()
   local lines = {
     '- one', '  1. two', '  2. two', '     - three', '       1. four', '', '3. three', '4. four', '   1. a', '      1. i', '      2. ii', '', 'x',
