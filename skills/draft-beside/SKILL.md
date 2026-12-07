@@ -27,7 +27,7 @@ The file name's first word is the destination. `gist`/`title`/`subject` is 2–5
 
 | Destination | File name | Format | Finish |
 |---|---|---|---|
-| Slack message | `slack #channel (gist).md`, `slack @person (gist).md` | Slack mrkdwn (`*bold*`, `_italic_`, `` `code` ``, `>` quotes, bullets), no headings | Save a Slack draft |
+| Slack message | `slack #channel (gist).md`, `slack @person (gist).md` | Slack mrkdwn (`*bold*`, `_italic_`, `` `code` ``, `>` quotes, `- ` lists), no headings | Save a Slack draft |
 | Linear comment | `linear ENG-123 (gist).md` | Markdown, no headings unless long | Post, after a yes |
 | Linear doc | `linear-doc (title).md` | Markdown with `##` headings | Create or update, after a yes |
 | Email | `email @person (subject).md` | Plain text: `To:`, optional `Cc:`, `Subject:`, blank line, body | Copy the body |
@@ -39,7 +39,7 @@ The file name's first word is the destination. `gist`/`title`/`subject` is 2–5
 
 Pick from the request: a message to a Slack channel or person is `slack`; an issue comment is `linear`; a Linear document, spec or proposal is `linear-doc`; an email or email address is `email`; a GitHub comment, PR description or issue is `github`; a commit message is `commit`; a task or prompt for another agent is `prompt`; a Notion page is `notion`; everything else (Telegram, a note…) is `text`. If the destination or target is unclear, ask one short question first.
 
-In every draft, links are full bare URLs and mentions are `@Name`; conversions happen only when finishing.
+In every draft, links are full bare URLs and mentions are `@Name`; conversions happen only when finishing. Lists start each item with `- ` (`1. ` when numbered), nested by indenting to the parent item's text; never `•` or another bullet character, which the editor and Slack show as plain text, not a list.
 
 ## Opening
 
