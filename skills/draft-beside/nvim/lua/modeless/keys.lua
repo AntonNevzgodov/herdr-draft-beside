@@ -68,8 +68,8 @@ return function()
   local keys = {}
 
   -- Option and Cmd keys Neovim has no default for. Unmapped, an Option+letter
-  -- (Meta) is read as Esc + letter, which leaves insert mode and runs the
-  -- letter as a command, and a Cmd key (<D-…>, keys Ghostty doesn't use
+  -- or Option+Enter (Meta) is read as Esc + the key, which leaves insert mode
+  -- and runs the key as a command, and a Cmd key (<D-…>, keys Ghostty doesn't use
   -- itself) is typed as its literal name, "<D-k>". Neovim has no catch-all
   -- for unmapped keys, so each one gets a do-nothing mapping here; the
   -- entries after it override the keys in use.
@@ -78,7 +78,7 @@ return function()
   -- Special keys, and '<', '|', '\' by their key names
   local names = { 'lt', '>', 'Bar', 'Bslash', 'Space', 'CR', 'BS', 'Tab', 'Del', 'Esc', 'Up', 'Down', 'Left',
     'Right', 'Home', 'End', 'PageUp', 'PageDown' }
-  local unused = {}
+  local unused = { '<M-CR>', '<M-S-CR>' }
   for _, c in ipairs(vim.split(alnum, '')) do
     unused[#unused + 1] = '<M-' .. c .. '>'
   end
@@ -130,7 +130,7 @@ return function()
     { desc = 'Ctrl+X / Cmd+X cut', lhs = { '<C-x>', '<D-x>' }, typing = NOP, selecting = '"+c' },
     { desc = 'Ctrl+V / Cmd+V paste', lhs = { '<C-v>', '<D-v>' }, typing = paste, selecting = DELETE .. paste },
     { desc = 'Ctrl+Z / Cmd+Z undo', lhs = { '<C-z>', '<D-z>' }, typing = undo, selecting = drop('cursor', undo), normal = undo },
-    { desc = 'Ctrl+Y / Cmd+Shift+Z redo', lhs = { '<C-y>', '<D-S-z>', '<D-Z>' }, typing = redo, selecting = drop('cursor', redo), normal = redo },
+    { desc = 'Ctrl+Shift+Z / Ctrl+Y / Cmd+Shift+Z redo', lhs = { '<C-S-z>', '<C-S-Z>', '<C-y>', '<D-S-z>', '<D-Z>' }, typing = redo, selecting = drop('cursor', redo), normal = redo },
 
     -- ── commands ──
     -- Saved without the file report Neovim prints; errors still show

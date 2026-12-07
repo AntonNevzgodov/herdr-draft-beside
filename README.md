@@ -54,13 +54,14 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 
 | Key | Does |
 |---|---|
-| `Option+Enter` | Ask the agent about the selection; with nothing selected, a note on the whole draft |
-| `Option+R` | Show the agent's last reply again |
+| `Ctrl+Enter` | Ask the agent about the selection; with nothing selected, a note on the whole draft |
+| `Ctrl+R` | Show the agent's last reply again |
 | `Ctrl+S` / `Cmd+S` | Ask the agent to look at your edits |
-| `Shift+Option+Enter` | Insert a note to the agent, shown in its colour after its mascot (wraps a selection); the agent acts on it at the next save and removes it |
-| `Ctrl+Z` / `Cmd+Z` | Undo, including the agent's edits |
-| `Option+M` | Switch between rich mode, the text formatted in place (the header says `markdown` or `mrkdwn`), and text mode, the plain text. Markdown (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode |
+| `Ctrl+Shift+Enter` | Insert a note to the agent, shown in its colour after its mascot (wraps a selection); the agent acts on it at the next save and removes it |
+| `Ctrl+Z` / `Cmd+Z` | Undo, including the agent's edits; `Ctrl+Shift+Z` / `Cmd+Shift+Z` redo |
+| `Ctrl+T` | Switch between rich mode, the text formatted in place (the header says `markdown` or `mrkdwn`), and text mode, the plain text. Markdown (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode |
 | `Ctrl+Q` | Close the draft (saves first) |
+| `Ctrl+Shift+?` | Show keybinds: these keys in a popup; the status line only shows this one |
 
 ## Requirements
 

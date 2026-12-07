@@ -1,8 +1,8 @@
 -- The draft's own keys, added to modeless editing's key table: the agent
--- (Option+Enter asks or notes, Option+R shows the last reply again,
--- Shift+Option+Enter inserts a ⟦note⟧ to the agent), Option+M for rich and
--- text mode;
--- and the keys of the ask box.
+-- (Ctrl+Enter asks or notes, Ctrl+R shows the last reply again,
+-- Ctrl+Shift+Enter inserts a ⟦note⟧ to the agent), Ctrl+T for rich and text
+-- mode, Ctrl+Shift+? for the keybinds popup; and the keys of the ask box. None of them use Option (Alt): Windows
+-- terminals take Alt+Enter for full screen.
 local modeless = require('modeless')
 local edit = require('modeless.edit')
 
@@ -26,8 +26,11 @@ function M.setup()
   local open_ask = cmd(function()
     ask.open(true)
   end)
+  local help = cmd(function()
+    require('draft_beside.help').toggle()
+  end)
   modeless.map({
-    { desc = 'Option+Enter: note on the draft, or ask about the selection', lhs = '<M-CR>',
+    { desc = 'Ctrl+Enter: note on the draft, or ask about the selection', lhs = '<C-CR>',
       typing = cmd(function()
         ask.open(false)
       end),
@@ -37,14 +40,15 @@ function M.setup()
         ask.capture()
         return edit.drop_keys('cursor') .. open_ask
       end },
-    { desc = 'Option+R: last reply again', lhs = '<M-r>', typing = reply, selecting = reply },
-    { desc = 'Option+M: rich or text mode', lhs = '<M-m>', typing = mode, selecting = mode, normal = mode },
+    { desc = 'Ctrl+R: last reply again', lhs = '<C-r>', typing = reply, selecting = reply },
+    { desc = 'Ctrl+T: rich or text mode', lhs = '<C-t>', typing = mode, selecting = mode, normal = mode },
+    { desc = 'Ctrl+Shift+?: show keybinds', lhs = '<C-S-/>', typing = help, selecting = help, normal = help },
   })
 
   -- Notes. Outside the draft (the ask box) these keys keep their plain behaviour.
   local wrap = cmd(notes.wrap)
   modeless.map({
-    { desc = 'Shift+Option+Enter: note to the agent', lhs = '<M-S-CR>', typing = notes.insert_keys,
+    { desc = 'Ctrl+Shift+Enter: note to the agent', lhs = '<C-S-CR>', typing = notes.insert_keys,
       selecting = function()
         return notes.wrap_keys(wrap)
       end },
@@ -52,10 +56,11 @@ function M.setup()
 
   -- The draft's keys mean nothing in the editor's find box
   require('modeless.find').map({
-    { desc = 'Option+Enter (find box)', lhs = '<M-CR>', typing = NOP, selecting = NOP },
-    { desc = 'Shift+Option+Enter (find box)', lhs = '<M-S-CR>', typing = NOP, selecting = NOP },
-    { desc = 'Option+R (find box)', lhs = '<M-r>', typing = NOP, selecting = NOP },
-    { desc = 'Option+M (find box)', lhs = '<M-m>', typing = NOP, selecting = NOP },
+    { desc = 'Ctrl+Enter (find box)', lhs = '<C-CR>', typing = NOP, selecting = NOP },
+    { desc = 'Ctrl+Shift+Enter (find box)', lhs = '<C-S-CR>', typing = NOP, selecting = NOP },
+    { desc = 'Ctrl+R (find box)', lhs = '<C-r>', typing = NOP, selecting = NOP },
+    { desc = 'Ctrl+T (find box)', lhs = '<C-t>', typing = NOP, selecting = NOP },
+    { desc = 'Ctrl+Shift+? (find box)', lhs = '<C-S-/>', typing = NOP, selecting = NOP },
   })
 
   local send, cancel = cmd(ask.send), cmd(ask.cancel)
@@ -64,11 +69,12 @@ function M.setup()
     { desc = 'Esc: cancel the request', lhs = '<Esc>', typing = cancel, selecting = cancel },
     { desc = 'Ctrl+C: cancel the request', lhs = '<C-c>', typing = cancel, selecting = cancel },
     -- Keys that act on the draft mean nothing in the box
-    { desc = 'Option+Enter (box)', lhs = '<M-CR>', typing = NOP, selecting = NOP },
-    { desc = 'Shift+Option+Enter (box)', lhs = '<M-S-CR>', typing = NOP, selecting = NOP },
-    { desc = 'Option+R (box)', lhs = '<M-r>', typing = NOP, selecting = NOP },
+    { desc = 'Ctrl+Enter (box)', lhs = '<C-CR>', typing = NOP, selecting = NOP },
+    { desc = 'Ctrl+Shift+Enter (box)', lhs = '<C-S-CR>', typing = NOP, selecting = NOP },
+    { desc = 'Ctrl+R (box)', lhs = '<C-r>', typing = NOP, selecting = NOP },
     { desc = 'Ctrl+S (box)', lhs = { '<C-s>', '<D-s>' }, typing = NOP, selecting = NOP },
-    { desc = 'Option+M (box)', lhs = '<M-m>', typing = NOP, selecting = NOP },
+    { desc = 'Ctrl+T (box)', lhs = '<C-t>', typing = NOP, selecting = NOP },
+    { desc = 'Ctrl+Shift+? (box)', lhs = '<C-S-/>', typing = NOP, selecting = NOP },
     { desc = 'Find (box)', lhs = { '<C-f>', '<D-f>', '<F3>', '<S-F3>' }, typing = NOP,
       selecting = NOP },
   }

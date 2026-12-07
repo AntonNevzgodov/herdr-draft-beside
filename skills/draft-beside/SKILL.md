@@ -46,11 +46,11 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 1. Write the initial content (or nothing) to `<drafts>/<file name>`.
 2. Run `"<skill>/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. A missing jq or Neovim, and the one-time offer of optional extras, are handled in the pane itself: the editor opens once the user has answered. If it can't tell which pane you run in (Codex: several Codex panes at work in this directory), ask the user which pane is yours and run it again with `DRAFT_AGENT_PANE=<pane id>` in front. Don't take the ID from your own `$HERDR_PANE_ID`: under Codex's shared daemon it can be another pane's.
 3. With several drafts open, say which pane holds which.
-4. The first time in a session, give the keys in one line: `Option+Enter` = ask about the selection (or a note on the whole draft), `Shift+Option+Enter` = note to you, `Option+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes your edits, `Option+M` = rich / text mode (Markdown and Slack drafts).
+4. The first time in a session, give the keys in one line: `Ctrl+Enter` = ask about the selection (or a note on the whole draft), `Ctrl+Shift+Enter` = note to you, `Ctrl+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes your edits, `Ctrl+T` = rich / text mode (Markdown and Slack drafts), `Ctrl+Shift+?` = show keybinds.
 
 If the user asks for the services' real icons or logos, say it downloads their site icons onto this machine, and after a yes run `"<skill>/scripts/fetch-icons.sh"` (`--remove` restores the generic icons). Likewise for your mascot: if the user asks for it, say it downloads your emoji from slackmojis.com onto this machine (needs Python 3), and after a yes run `"<skill>/scripts/fetch-mascot.sh" <kind>` (`<kind> --remove` deletes it). Open drafts show either once reopened.
 
-Markdown drafts (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode, the text formatted in place (the editor's header says `markdown` or `mrkdwn`); `Option+M` switches to text mode, the plain text, and back. The file doesn't change, and your edits show in either mode.
+Markdown drafts (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode, the text formatted in place (the editor's header says `markdown` or `mrkdwn`); `Ctrl+T` switches to text mode, the plain text, and back. The file doesn't change, and your edits show in either mode.
 
 ## Messages from the editor
 

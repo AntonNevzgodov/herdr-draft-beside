@@ -191,6 +191,9 @@ function M.setup(buf)
   vim.api.nvim_set_hl(0, 'ModelessFindText', { fg = '#e0e2ea' })
   vim.api.nvim_set_hl(0, 'ModelessFindCount', { link = 'DraftBesideHeadDim' })
   vim.api.nvim_set_hl(0, 'ModelessFindCurrent', { fg = '#1c1c1c', bg = color })
+  -- The keys popup too
+  vim.api.nvim_set_hl(0, 'DraftBesideHelpBorder', { fg = color })
+  vim.api.nvim_set_hl(0, 'DraftBesideHelpKey', { fg = color, bold = true })
   local _, id = d.icon(dest)
   if id then
     vim.cmd(('hi DraftBesideLogo cterm=NONE gui=NONE guifg=#%06x guibg=NONE'):format(id))
@@ -288,14 +291,22 @@ function M.status()
   if d.valid() then
     chars = vim.fn.strchars(table.concat(vim.api.nvim_buf_get_lines(d.buf, 0, -1, false), '\n'))
   end
-  local rich = require('draft_beside.rich')
-  local mode = rich.kind() and ('⌥M ' .. (rich.on and 'text' or 'rich') .. '  ') or ''
-  local keys = '⌥⏎ ' .. agent.name:lower() .. '  ⇧⌥⏎ note  ⌥R reply  ' .. mode .. '^S look '
+  -- The keys themselves are in the Ctrl+Shift+? popup. The hint to it comes
+  -- first: on a narrow window the count goes, then the hint gets shorter.
   local width = vim.api.nvim_win_get_width(vim.g.statusline_winid or 0)
-  local hints = width >= vim.fn.strdisplaywidth(keys) + 20 and keys or ''
+  local hint
+  for _, h in ipairs({ ' Ctrl+Shift+? Show keybinds ', ' Ctrl+Shift+? keybinds ' }) do
+    -- A border character at each end, and a couple of the fill beside it
+    if not hint and width >= vim.fn.strdisplaywidth(h) + 4 then
+      hint = h
+    end
+  end
+  local hint_fits = hint ~= nil
+  local count = ' ' .. chars .. ' chars '
+  local count_fits = width >= vim.fn.strdisplaywidth(count) + (hint and vim.fn.strdisplaywidth(hint) or 0) + 6
   -- The fill between the parts is the 'stl' fillchar, so the line reads as a border
-  return '─%#DraftBesideStatusText# ' .. chars .. ' chars %#StatusLine#%='
-    .. (hints ~= '' and ('%#DraftBesideStatusText# ' .. hints .. '%#StatusLine#─') or '')
+  return '─' .. (count_fits and ('%#DraftBesideStatusText#' .. count .. '%#StatusLine#') or '') .. '%='
+    .. (hint_fits and ('%#DraftBesideStatusText#' .. hint .. '%#StatusLine#─') or '')
 end
 
 return M

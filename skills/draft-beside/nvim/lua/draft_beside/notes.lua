@@ -270,7 +270,7 @@ function M.word_line(l)
 end
 
 -- ── inserting ──────────────────────────────────────────────────────────────
--- Shift+Option+Enter while typing: an empty note with the cursor in it, as
+-- Ctrl+Shift+Enter while typing: an empty note with the cursor in it, as
 -- its own undo step; nothing inside a note (notes don't nest)
 function M.insert_keys()
   if here() and M.inside(edit.cursor()) then
@@ -281,7 +281,7 @@ end
 
 local wrapping
 
--- Shift+Option+Enter on a selection: wraps it in a note, typing just before
+-- Ctrl+Shift+Enter on a selection: wraps it in a note, typing just before
 -- the ⟧. Nothing when the selection holds a bracket or lies inside a note.
 -- The selection is dropped first, so the wrap is one undo step of its own
 -- rather than part of typing over a selection.

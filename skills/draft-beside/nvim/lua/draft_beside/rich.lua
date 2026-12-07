@@ -1,6 +1,6 @@
 -- Rich mode: the draft's own window shows its text formatted, so scroll and
 -- cursor stay where they are; text mode shows the plain text. Markdown and
--- Slack (mrkdwn) drafts open in rich mode; Option+M switches modes.
+-- Slack (mrkdwn) drafts open in rich mode; Ctrl+T switches modes.
 --
 -- render-markdown.nvim draws it. The plugin is vendored (nvim/vendor, see
 -- VENDORED.md there): the config below and the colours in look.lua use its
