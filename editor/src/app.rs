@@ -627,7 +627,9 @@ impl App {
     fn drag_bar(&mut self, rows: &[Vec<Row>], y: u16) {
         let (Some(bar), Some(grab)) = (self.bar, self.bar_grab) else { return };
         let at = (y.saturating_sub(bar.y) as usize).saturating_sub(grab);
-        let offset = at * bar.total / bar.h;
+        // rounded up: drawn back, the bar's part in view rounds down, and
+        // lands on the row the pointer is at
+        let offset = (at * bar.total).div_ceil(bar.h);
         self.scroll_to_offset(rows, offset);
     }
 
@@ -1809,14 +1811,28 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_lands_where_dragged_at_every_row() {
+        for n in [100, 137, 1000] {
+            let mut h = Harness::new(&numbered(n), 40, 40);
+            let b = h.app.bar.expect("a bar");
+            h.mouse(MouseEventKind::Down(MouseButton::Left), b.x, b.y);
+            for y in 0..(b.h - b.size) as u16 {
+                h.mouse(MouseEventKind::Drag(MouseButton::Left), b.x, b.y + y);
+                h.frame();
+                assert_eq!(h.app.bar.unwrap().start, y as usize, "{n} lines, row {y}");
+            }
+            h.mouse(MouseEventKind::Up(MouseButton::Left), b.x, b.y);
+        }
+    }
+
+    #[test]
     fn the_scroll_bar_drags_the_view_and_leaves_the_cursor() {
         let mut h = Harness::new(&numbered(100), 40, 12);
         let b = h.app.bar.expect("a bar");
         h.mouse(MouseEventKind::Down(MouseButton::Left), b.x, b.y);
         h.mouse(MouseEventKind::Drag(MouseButton::Left), b.x, b.y + 4);
         h.frame();
-        let top = h.app.offset_from_start(&h.app.rows());
-        assert_eq!(top, 4 * 100 / 9, "the part in view follows the pointer");
+        assert_eq!(h.app.bar.unwrap().start, 4, "the part in view under the pointer");
         h.mouse(MouseEventKind::Drag(MouseButton::Left), b.x, b.y + 20);
         h.mouse(MouseEventKind::Up(MouseButton::Left), b.x, b.y + 20);
         assert!(h.frame()[10].contains("line 100"), "dragged past the end: the end");
