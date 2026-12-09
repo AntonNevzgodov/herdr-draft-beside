@@ -40,7 +40,7 @@ pub struct Atom {
 }
 
 impl Atom {
-    fn deco(sym: &str, style: Style) -> Self {
+    pub fn deco(sym: &str, style: Style) -> Self {
         Atom { sym: sym.to_string(), w: sym.width(), style, src: None, target: None }
     }
 }
@@ -107,13 +107,17 @@ fn style_of(f: Flags, note: (Color, Color)) -> Style {
 }
 
 /// The cells for text[range], hidden bytes left out (or dimmed when raw)
-fn inline(text: &str, range: Range<usize>, info: &LineInfo, raw: bool, base: Style, note: (Color, Color)) -> Vec<Atom> {
+fn inline(text: &str, range: Range<usize>, info: &LineInfo, raw: bool, base: Style, ctx: &Ctx) -> Vec<Atom> {
+    let note = ctx.note;
     let mut out = Vec::new();
     for (i, g) in text[range.clone()].grapheme_indices(true) {
         let off = range.start + i;
         let hidden = info.is_hidden(off);
         if hidden && !raw {
             continue;
+        }
+        if info.note_opens.contains(&off) {
+            out.extend(ctx.note_marker.iter().cloned());
         }
         if !raw {
             for (at, icon) in &info.icons {
@@ -213,6 +217,9 @@ pub struct Ctx<'a> {
     pub hscroll: &'a HashMap<usize, usize>,
     /// The agent's border and text colours, for ⟦notes⟧ to it
     pub note: (Color, Color),
+    /// What stands before each note: the agent's mascot (its kitty
+    /// placeholder cells) or glyph, then a space
+    pub note_marker: &'a [Atom],
 }
 
 pub const NOTE_COLORS: (Color, Color) = (Color::Rgb(0x9a, 0xa3, 0xb5), Color::Rgb(0xc8, 0xcc, 0xd4));
@@ -251,7 +258,7 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
             Kind::Code | Kind::Fence(_) => Style::default().fg(CODE_FG),
             _ => Style::default(),
         };
-        let atoms = inline(text, 0..len, info, true, base, ctx.note);
+        let atoms = inline(text, 0..len, info, true, base, ctx);
         let hanging = vec![Atom::deco(&" ".repeat(hang.min(width / 2)), Style::default())];
         return wrap(Vec::new(), &hanging, atoms, width, len);
     }
@@ -292,7 +299,7 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
         // scroll on, as far as the window goes
         Kind::Code => {
             let bg = Style::default().bg(BLOCK_BG);
-            let atoms = inline(text, 0..len, info, true, bg, ctx.note);
+            let atoms = inline(text, 0..len, info, true, bg, ctx);
             let off = info.block.and_then(|b| ctx.hscroll.get(&b)).copied().unwrap_or(0);
             let mut x = 0;
             let mut shown = Vec::new();
@@ -318,7 +325,7 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
             let mut hanging = bars.clone();
             hanging.push(Atom::deco(icon, if *level <= 2 { rule } else { hs }));
             let style = if *level >= 4 { Style::default().add_modifier(Modifier::BOLD) } else { hs };
-            let atoms = inline(text, info.heading_end..len, info, false, style, ctx.note);
+            let atoms = inline(text, info.heading_end..len, info, false, style, ctx);
             let mut rows = wrap(lead, &hanging, atoms, width, len);
             if *level <= 2 {
                 let (corner, line) = if *level == 1 { ("┗", "━") } else { ("└", "─") };
@@ -377,7 +384,7 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
                     hanging.push(Atom::deco(&" ".repeat(indent.min(width / 2)), Style::default()));
                 }
             }
-            let atoms = inline(text, start..len, info, false, base, ctx.note);
+            let atoms = inline(text, start..len, info, false, base, ctx);
             wrap(lead, &hanging, atoms, width, len)
         }
     }
@@ -439,7 +446,7 @@ pub fn table_rows(ctx: &Ctx, t: &Table, skip: Option<usize>) -> HashMap<usize, V
                     let s = &text[r.clone()];
                     let a = r.start + (s.len() - s.trim_start().len());
                     let b = r.end - (s.len() - s.trim_end().len());
-                    inline(text, a..b.max(a), info, false, base, ctx.note)
+                    inline(text, a..b.max(a), info, false, base, ctx)
                 })
                 .collect();
             (*line, atoms)
@@ -630,7 +637,7 @@ mod tests {
     fn rows_of(lines: &[&str], idx: usize, width: usize, raw: bool) -> Vec<Row> {
         let lines: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
         let an = analyze(&lines);
-        line_rows(&Ctx { lines: &lines, an: &an, width, hscroll: &HashMap::new(), note: NOTE_COLORS }, idx, raw)
+        line_rows(&Ctx { lines: &lines, an: &an, width, hscroll: &HashMap::new(), note: NOTE_COLORS, note_marker: &[] }, idx, raw)
     }
 
     fn text(row: &Row) -> String {
@@ -681,7 +688,7 @@ mod tests {
         .collect();
         let an = analyze(&lines);
         let hs = HashMap::new();
-        let ctx = Ctx { lines: &lines, an: &an, width: 32, hscroll: &hs, note: NOTE_COLORS };
+        let ctx = Ctx { lines: &lines, an: &an, width: 32, hscroll: &hs, note: NOTE_COLORS, note_marker: &[] };
         let all = table_rows(&ctx, &an.tables[0], None);
         let body = &all[&2];
         assert!(body.len() > 2, "the long cell wraps onto more rows");

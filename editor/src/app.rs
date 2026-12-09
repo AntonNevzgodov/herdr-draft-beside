@@ -7,7 +7,7 @@ use crate::mascot::Mascot;
 use crate::term::NoClear;
 use crate::doc::{Doc, Pos};
 use crate::highlight::Highlighter;
-use crate::layout::{block_width, cursor_xy, hbar_offset, hbar_thumb, hit, line_rows, table_rows, Ctx, Row, DIM, NOTE_COLORS};
+use crate::layout::{Atom, block_width, cursor_xy, hbar_offset, hbar_thumb, hit, line_rows, table_rows, Ctx, Row, DIM, NOTE_COLORS};
 use crate::md::{analyze, analyze_as, Analysis, Dialect};
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -94,8 +94,11 @@ pub struct App {
     /// last told it. Its messages carry the changes since.
     agent_seen: String,
     /// The destinations' labels and colours (the skill's
-    /// assets/destinations.json)
+    /// assets/destinations.json), the skill's folder, and the destination's
+    /// logo's image id once it's sent to the terminal
     dests: serde_json::Value,
+    skill_root: Option<PathBuf>,
+    logo: Option<u32>,
     find: Option<Find>,
     /// Where the last frame put the cursor
     cursor_at: Option<Position>,
@@ -121,6 +124,10 @@ pub struct App {
     /// when, to animate it
     mascot: Option<Mascot>,
     mascot_kind: String,
+    /// What stands before each ⟦note⟧: the mascot's still idle frame, or
+    /// the agent's glyph; counted in marker_version for the layout
+    note_marker: Vec<Atom>,
+    marker_version: u64,
     box_shown: (String, Instant),
     mascot_next: Option<Instant>,
     /// The last text found, for F3 / Shift+F3, and the draft's version its
@@ -241,6 +248,7 @@ struct LayoutKey {
     raw_mode: bool,
     note: (Color, Color),
     hscroll: u64,
+    marker: u64,
 }
 
 impl App {
@@ -280,6 +288,8 @@ impl App {
             reply_mtime: None,
             agent_seen: text.replace("\r\n", "\n"),
             dests: serde_json::Value::Null,
+            skill_root: None,
+            logo: None,
             find: None,
             cursor_at: None,
             bar: None,
@@ -291,6 +301,8 @@ impl App {
             gesture: None,
             mascot: None,
             mascot_kind: String::new(),
+            note_marker: vec![Atom::deco("• ", Style::default().fg(NOTE_COLORS.1))],
+            marker_version: 0,
             box_shown: (String::new(), Instant::now()),
             mascot_next: None,
             last_search: String::new(),
@@ -303,6 +315,25 @@ impl App {
     pub fn set_skill_root(&mut self, root: &std::path::Path) {
         if let Ok(s) = fs::read_to_string(root.join("assets/destinations.json")) {
             self.dests = serde_json::from_str(&s).unwrap_or(serde_json::Value::Null);
+        }
+        self.skill_root = Some(root.to_path_buf());
+    }
+
+    /// The destination's logo sent to the terminal as a 2-cell image: the
+    /// service's own icon in the data folder's icons/ (fetch-icons.sh), else
+    /// the plugin's generic one
+    fn load_logo(&mut self) {
+        let name = self.name();
+        let d = self.dests.get(name.split(' ').next().unwrap_or(""));
+        let (Some(icon), Some(id)) = (d.and_then(|d| d["icon"].as_str()), d.and_then(|d| d["image_id"].as_u64())) else {
+            return;
+        };
+        let own = crate::mascot::data_dir().join("icons").join(icon);
+        let file = if own.is_file() { own } else { self.skill_root.clone().unwrap_or_default().join("assets/logos").join(icon) };
+        if let Ok(png) = fs::read(file) {
+            if crate::mascot::send_image(&mut io::stdout(), &png, id as u32, 2, 1).is_ok() {
+                self.logo = Some(id as u32);
+            }
         }
     }
 
@@ -332,7 +363,13 @@ impl App {
         let color = self.dest_color();
         let dim = Style::default().fg(DIM);
         let text = Style::default().fg(Color::Rgb(0xe0, 0xe2, 0xea));
-        let mut spans = vec![Span::styled(format!("✎ {label}"), Style::default().fg(color).add_modifier(Modifier::BOLD))];
+        let mut spans = match self.logo {
+            Some(id) => vec![
+                Span::styled(crate::mascot::cells(2, 0), Style::default().fg(Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8))),
+                Span::styled(format!(" {label}"), Style::default().fg(color).add_modifier(Modifier::BOLD)),
+            ],
+            None => vec![Span::styled(format!("✎ {label}"), Style::default().fg(color).add_modifier(Modifier::BOLD))],
+        };
         for part in [target, gist].into_iter().filter(|p| !p.is_empty()) {
             spans.push(Span::styled(" · ", dim));
             spans.push(Span::styled(part, text));
@@ -347,6 +384,7 @@ impl App {
         agent.watch();
         self.reply_mtime = mtime(&reply_path(&self.path));
         self.agent = Some(agent);
+        self.update_note_marker();
     }
 
     fn name(&self) -> String {
@@ -466,6 +504,21 @@ impl App {
         }
         self.mascot_kind = a.kind.clone();
         self.mascot = a.profile.mascot_image_id.and_then(|id| Mascot::load(&a.kind, id, &mut io::stdout()));
+        self.update_note_marker();
+    }
+
+    /// The marker before notes: the mascot's still idle frame, else the
+    /// agent's glyph, in its text colour
+    fn update_note_marker(&mut self) {
+        let text = Style::default().fg(self.note_colors().1);
+        let mut marker = Vec::new();
+        match self.mascot.as_ref().and_then(|m| m.frame("idle", Duration::ZERO).map(|f| (f, m.cols))) {
+            Some(((span, _), cols)) => marker.push(Atom { sym: span.content.to_string(), w: cols, style: span.style, src: None, target: None }),
+            None => marker.push(Atom::deco(&self.agent.as_ref().map_or("•".to_string(), |a| a.profile.glyph.clone()), text)),
+        }
+        marker.push(Atom::deco(" ", text));
+        self.note_marker = marker;
+        self.marker_version += 1;
     }
 
     /// Closes the request input, sending its request: an ask about the
@@ -627,7 +680,14 @@ impl App {
     }
 
     fn ctx(&self) -> Ctx<'_> {
-        Ctx { lines: &self.doc.lines, an: &self.an, width: self.width, hscroll: &self.hscroll, note: self.note_colors() }
+        Ctx {
+            lines: &self.doc.lines,
+            an: &self.an,
+            width: self.width,
+            hscroll: &self.hscroll,
+            note: self.note_colors(),
+            note_marker: &self.note_marker,
+        }
     }
 
     /// Every line's rows as they show now
@@ -639,6 +699,7 @@ impl App {
             raw_mode: self.raw_mode,
             note: self.note_colors(),
             hscroll: self.hscroll_version,
+            marker: self.marker_version,
         };
         if let Some((k, rows)) = self.layout.borrow().as_ref() {
             if *k == key && self.an_version == self.doc.version {
@@ -1523,7 +1584,7 @@ impl App {
             }
             self.poll_reply();
         }
-        if self.agent.as_ref().is_some_and(|a| a.kind != self.mascot_kind) && self.mascot.is_some() {
+        if self.agent.as_ref().is_some_and(|a| a.kind != self.mascot_kind) && !self.mascot_kind.is_empty() {
             self.load_mascot();
         }
         if let Some(a) = self.agent.as_mut() {
@@ -1636,6 +1697,7 @@ impl App {
             });
         }
         let _watcher = self.watch_files(tx.clone());
+        self.load_logo();
         self.load_mascot();
         if let Some(a) = &self.agent {
             let tx = Mutex::new(tx.clone());
@@ -2278,6 +2340,13 @@ mod tests {
                 assert!(k.is_some_and(|k| k <= 4), "gesture {b} straight after {a} stuck: {k:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_note_has_the_agents_marker_before_it() {
+        let mut h = Harness::new("x\nsay ⟦shorter⟧ here", 40, 6);
+        assert!(h.frame()[3].contains("say • ⟦shorter⟧"), "{}", h.frame()[3]);
+        assert!(h.app.an.lines[1].note_opens == vec![4]);
     }
 
     #[test]

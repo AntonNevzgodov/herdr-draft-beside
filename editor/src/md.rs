@@ -96,6 +96,9 @@ pub struct LineInfo {
     pub callout_marker: Option<Range<usize>>,
     /// A code line's syntax colours (highlight.rs)
     pub code_colors: Vec<(Range<usize>, (u8, u8, u8))>,
+    /// Where the line's complete ⟦notes⟧ open: the agent's marker goes
+    /// before each
+    pub note_opens: Vec<usize>,
     /// The code block this line belongs to, named by its first line: its
     /// lines don't wrap but scroll sideways together
     pub block: Option<usize>,
@@ -529,6 +532,7 @@ fn mark_notes(lines: &[String], infos: &mut [LineInfo]) {
                 }
                 (Some((ol, oc)), o, Some(c)) if o.is_none_or(|o| c < o) => {
                     let w = NOTE_OPEN.len();
+                    infos[ol].note_opens.push(oc);
                     infos[ol].styles.push((oc..oc + w, flags(|f| f.note_bracket = true)));
                     infos[l].styles.push((c..c + NOTE_CLOSE.len(), flags(|f| f.note_bracket = true)));
                     for (k, info) in infos.iter_mut().enumerate().take(l + 1).skip(ol) {

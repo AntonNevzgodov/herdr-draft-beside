@@ -55,7 +55,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// A PNG sent as a cols x rows-cell virtual placement with this image id
-fn send_image(out: &mut impl Write, png: &[u8], id: u32, cols: usize, rows: usize) -> std::io::Result<()> {
+pub fn send_image(out: &mut impl Write, png: &[u8], id: u32, cols: usize, rows: usize) -> std::io::Result<()> {
     let data = base64::engine::general_purpose::STANDARD.encode(png);
     let chunks: Vec<&[u8]> = data.as_bytes().chunks(4096).collect();
     for (k, chunk) in chunks.iter().enumerate() {

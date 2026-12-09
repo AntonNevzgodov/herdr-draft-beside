@@ -151,7 +151,57 @@ impl Doc {
         }
     }
 
+    /// The draft's notes: each ⟦ and the first ⟧ after it, a second ⟦
+    /// before that ⟧ leaving the first one unclosed
+    pub fn note_pairs(&self) -> Vec<(Pos, Pos)> {
+        let mut pairs = Vec::new();
+        let mut open: Option<Pos> = None;
+        for (l, line) in self.lines.iter().enumerate() {
+            for (c, ch) in line.char_indices() {
+                match ch {
+                    '⟦' => open = Some(Pos::new(l, c)),
+                    '⟧' => {
+                        if let Some(o) = open.take() {
+                            pairs.push((o, Pos::new(l, c)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        pairs
+    }
+
+    /// Removes a..b, and with it the other bracket of any note that would
+    /// lose just one, so a note never keeps half its brackets
     fn remove(&mut self, a: Pos, b: Pos) {
+        let within = |p: Pos| p >= a && p < b;
+        let mut partners: Vec<Pos> = self
+            .note_pairs()
+            .into_iter()
+            .filter_map(|(o, c)| match (within(o), within(c)) {
+                (true, false) => Some(c),
+                (false, true) => Some(o),
+                _ => None,
+            })
+            .collect();
+        // from the end, so earlier positions stay put
+        partners.sort();
+        let mut cursor = a;
+        for p in partners.iter().rev().filter(|p| **p >= b) {
+            self.lines[p.line].replace_range(p.col..p.col + '⟦'.len_utf8(), "");
+        }
+        self.remove_range(a, b);
+        for p in partners.iter().rev().filter(|p| **p < a) {
+            self.lines[p.line].replace_range(p.col..p.col + '⟦'.len_utf8(), "");
+            if p.line == cursor.line {
+                cursor.col -= '⟦'.len_utf8();
+            }
+        }
+        self.cursor = cursor;
+    }
+
+    fn remove_range(&mut self, a: Pos, b: Pos) {
         if a.line == b.line {
             self.lines[a.line].replace_range(a.col..b.col, "");
         } else {
@@ -521,6 +571,29 @@ mod tests {
         assert_eq!(d.ask_place(), Some(("lines 1:3-2:3".into(), "first line ⏎ sec".into())));
         d.cursor = Pos::new(1, 0);
         assert_eq!(d.ask_place().unwrap().0, "line 1:3-12", "ending at a line start: the line before");
+    }
+
+    #[test]
+    fn deleting_one_bracket_of_a_note_deletes_the_other() {
+        let mut d = doc("a ⟦fix this⟧ b", 0, "a ⟦fix this⟧".len());
+        d.backspace();
+        assert_eq!(d.lines[0], "a fix this b", "backspace over ⟧");
+        assert_eq!(d.cursor, Pos::new(0, "a fix this".len()));
+        d.undo();
+        assert_eq!(d.lines[0], "a ⟦fix this⟧ b", "one undo step");
+        let mut d = doc("x ⟦one\ntwo⟧ y", 0, 2);
+        d.delete();
+        assert_eq!(d.lines, vec!["x one", "two y"], "delete over ⟦, its ⟧ on the next line");
+        let mut d = doc("p ⟦n⟧ q ⟦m⟧", 0, 0);
+        d.anchor = Some(Pos::new(0, 0));
+        d.cursor = Pos::new(0, "p ⟦n".len());
+        d.backspace();
+        assert_eq!(d.lines[0], " q ⟦m⟧", "a selection with one bracket of a note");
+        let mut d = doc("a ⟦whole⟧ b", 0, 2);
+        d.anchor = Some(Pos::new(0, 2));
+        d.cursor = Pos::new(0, "a ⟦whole⟧".len());
+        d.backspace();
+        assert_eq!(d.lines[0], "a  b", "a whole note goes as it is");
     }
 
     #[test]
