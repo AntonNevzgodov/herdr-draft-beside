@@ -1,0 +1,474 @@
+// Lines laid out as screen rows. Every cell remembers the byte of its line
+// it shows (None for decoration: bars, bullets, borders), so the cursor and
+// clicks map between the screen and the text. A line is laid out rendered,
+// or raw (the cursor's line), always wrapped by what it shows.
+use crate::md::{Analysis, Flags, Kind, LineInfo, Table};
+use ratatui::style::{Color, Modifier, Style};
+use std::collections::HashMap;
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+pub const DIM: Color = Color::Rgb(0x7a, 0x7f, 0x8e);
+pub const RULE: Color = Color::Rgb(0x7a, 0x7f, 0x8e);
+const HEADING: Color = Color::Rgb(0x87, 0xaf, 0xd7);
+const LINK: Color = Color::Rgb(0x7a, 0xa2, 0xf7);
+const CODE_FG: Color = Color::Rgb(0xe0, 0xaf, 0x68);
+const CODE_BG: Color = Color::Rgb(0x2a, 0x2d, 0x36);
+const BLOCK_BG: Color = Color::Rgb(0x23, 0x26, 0x2e);
+
+#[derive(Clone, Debug)]
+pub struct Atom {
+    pub sym: String,
+    pub w: usize,
+    pub style: Style,
+    pub src: Option<usize>,
+}
+
+impl Atom {
+    fn deco(sym: &str, style: Style) -> Self {
+        Atom { sym: sym.to_string(), w: sym.width(), style, src: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub atoms: Vec<Atom>,
+    /// The bytes of the line this row covers: start..end
+    pub start: usize,
+    pub end: usize,
+    /// A whole-row background (code blocks)
+    pub fill: Option<Style>,
+}
+
+impl Row {
+    pub fn width(&self) -> usize {
+        self.atoms.iter().map(|a| a.w).sum()
+    }
+}
+
+fn wsum(atoms: &[Atom]) -> usize {
+    atoms.iter().map(|a| a.w).sum()
+}
+
+fn style_of(f: Flags) -> Style {
+    let mut s = Style::default();
+    if f.bold {
+        s = s.add_modifier(Modifier::BOLD);
+    }
+    if f.italic {
+        s = s.add_modifier(Modifier::ITALIC);
+    }
+    if f.strike {
+        s = s.add_modifier(Modifier::CROSSED_OUT);
+    }
+    if f.link {
+        s = s.fg(LINK).add_modifier(Modifier::UNDERLINED);
+    }
+    if f.code {
+        s = s.fg(CODE_FG).bg(CODE_BG);
+    }
+    s
+}
+
+/// The cells for text[range], hidden bytes left out (or dimmed when raw)
+fn inline(text: &str, range: Range<usize>, info: &LineInfo, raw: bool, base: Style) -> Vec<Atom> {
+    let mut out = Vec::new();
+    for (i, g) in text[range.clone()].grapheme_indices(true) {
+        let off = range.start + i;
+        let hidden = info.is_hidden(off);
+        if hidden && !raw {
+            continue;
+        }
+        let mut style = base.patch(style_of(info.flags_at(off)));
+        if hidden {
+            style = style.fg(DIM).remove_modifier(Modifier::UNDERLINED);
+        }
+        let (sym, w) = if g == "\t" { ("    ".to_string(), 4) } else { (g.to_string(), g.width()) };
+        out.push(Atom { sym, w, style, src: Some(off) });
+    }
+    out
+}
+
+fn is_space(a: &Atom) -> bool {
+    a.sym == " "
+}
+
+/// Word-wraps atoms into rows of at most width cells: the first row behind
+/// lead, the rest behind hanging
+fn wrap(lead: Vec<Atom>, hanging: &[Atom], atoms: Vec<Atom>, width: usize, len: usize) -> Vec<Row> {
+    let lead_w = wsum(&lead);
+    let hang_w = wsum(hanging);
+    let mut rows: Vec<Vec<Atom>> = Vec::new();
+    let mut cur = lead;
+    let mut cur_w = lead_w;
+    let mut base_w = lead_w;
+    let n = atoms.len();
+    let mut i = 0;
+    while i < n {
+        let mut j = i;
+        while j < n && !is_space(&atoms[j]) {
+            j += 1;
+        }
+        let mut k = j;
+        while k < n && is_space(&atoms[k]) {
+            k += 1;
+        }
+        let word_w = wsum(&atoms[i..j]);
+        if cur_w + word_w > width && cur_w > base_w {
+            rows.push(std::mem::replace(&mut cur, hanging.to_vec()));
+            cur_w = hang_w;
+            base_w = hang_w;
+        }
+        for a in &atoms[i..j] {
+            if cur_w + a.w > width && cur_w > base_w {
+                rows.push(std::mem::replace(&mut cur, hanging.to_vec()));
+                cur_w = hang_w;
+                base_w = hang_w;
+            }
+            cur_w += a.w;
+            cur.push(a.clone());
+        }
+        for a in &atoms[j..k] {
+            if cur_w + a.w <= width {
+                cur_w += a.w;
+                cur.push(a.clone());
+            }
+        }
+        i = k;
+    }
+    rows.push(cur);
+    finish(rows, len)
+}
+
+/// Rows with the byte ranges they cover
+fn finish(rows: Vec<Vec<Atom>>, len: usize) -> Vec<Row> {
+    let firsts: Vec<Option<usize>> = rows.iter().map(|r| r.iter().find_map(|a| a.src)).collect();
+    let mut out = Vec::with_capacity(rows.len());
+    let mut prev_end = 0;
+    for (i, atoms) in rows.into_iter().enumerate() {
+        let start = firsts[i].unwrap_or(prev_end);
+        let end = firsts[i + 1..].iter().flatten().next().copied().unwrap_or(len).max(start);
+        prev_end = end;
+        out.push(Row { atoms, start, end, fill: None });
+    }
+    out
+}
+
+pub struct Ctx<'a> {
+    pub lines: &'a [String],
+    pub an: &'a Analysis,
+    pub width: usize,
+}
+
+fn bullet(depth: usize) -> &'static str {
+    match depth {
+        0 | 1 => "●",
+        2 => "○",
+        _ => "■",
+    }
+}
+
+/// The rows of line idx, rendered or raw
+pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
+    let text = &ctx.lines[idx];
+    let info = &ctx.an.lines[idx];
+    let width = ctx.width.max(8);
+    let len = text.len();
+    let dim = Style::default().fg(DIM);
+    let bars: Vec<Atom> = (0..info.quote).map(|_| Atom::deco("▎ ", dim)).collect();
+
+    if raw {
+        // As typed; wrapped rows hang under the text after a list marker or
+        // the quote's markers
+        let mut hang = 0;
+        let lead_end = info.marker.as_ref().map(|m| m.end).unwrap_or(info.quote_end);
+        if lead_end > 0 {
+            hang = text[..lead_end].width();
+        }
+        let base = match info.kind {
+            Kind::Heading(_) => Style::default().fg(HEADING).add_modifier(Modifier::BOLD),
+            Kind::Code | Kind::Fence(_) => Style::default().fg(CODE_FG),
+            _ => Style::default(),
+        };
+        let atoms = inline(text, 0..len, info, true, base);
+        let hanging = vec![Atom::deco(&" ".repeat(hang.min(width / 2)), Style::default())];
+        return wrap(Vec::new(), &hanging, atoms, width, len);
+    }
+
+    match &info.kind {
+        Kind::Rule => {
+            let mut atoms = vec![Atom { sym: "─".into(), w: 1, style: Style::default().fg(RULE), src: Some(0) }];
+            atoms.extend((1..width).map(|_| Atom::deco("─", Style::default().fg(RULE))));
+            vec![Row { atoms, start: 0, end: len, fill: None }]
+        }
+        Kind::Fence(lang) => {
+            let style = Style::default().fg(DIM);
+            let mut atoms = vec![Atom { sym: "─".into(), w: 1, style, src: Some(0) }];
+            let label = if lang.is_empty() { String::new() } else { format!("─ {lang} ") };
+            for g in label.graphemes(true) {
+                atoms.push(Atom::deco(g, style));
+            }
+            while wsum(&atoms) < width {
+                atoms.push(Atom::deco("─", style));
+            }
+            vec![Row { atoms, start: 0, end: len, fill: None }]
+        }
+        Kind::Code => {
+            let bg = Style::default().bg(BLOCK_BG);
+            let atoms = inline(text, 0..len, info, true, bg);
+            let mut rows = wrap(Vec::new(), &[], atoms, width, len);
+            for r in &mut rows {
+                r.fill = Some(bg);
+            }
+            rows
+        }
+        Kind::Heading(level) => {
+            let hs = Style::default().fg(HEADING).add_modifier(Modifier::BOLD);
+            let rule = Style::default().fg(RULE);
+            let icon = match level {
+                1 => "┃ ",
+                2 => "│ ",
+                _ => "▍ ",
+            };
+            let mut lead = bars.clone();
+            lead.push(Atom::deco(icon, if *level <= 2 { rule } else { hs }));
+            let mut hanging = bars.clone();
+            hanging.push(Atom::deco(icon, if *level <= 2 { rule } else { hs }));
+            let style = if *level >= 4 { Style::default().add_modifier(Modifier::BOLD) } else { hs };
+            let atoms = inline(text, info.heading_end..len, info, false, style);
+            let mut rows = wrap(lead, &hanging, atoms, width, len);
+            if *level <= 2 {
+                let (corner, line) = if *level == 1 { ("┗", "━") } else { ("└", "─") };
+                let mut atoms = bars.clone();
+                atoms.push(Atom::deco(corner, rule));
+                while wsum(&atoms) < width {
+                    atoms.push(Atom::deco(line, rule));
+                }
+                rows.push(Row { atoms, start: len, end: len, fill: None });
+            }
+            rows
+        }
+        _ => {
+            // Text: quote bars, then the list marker as a bullet (or its
+            // number), a task box, then the text
+            let mut lead = bars.clone();
+            let mut start = info.quote_end;
+            if let Some(m) = &info.marker {
+                let indent = &text[info.quote_end..m.start];
+                if !indent.is_empty() {
+                    lead.push(Atom::deco(indent, Style::default()));
+                }
+                let mark = if m.ordered {
+                    text[m.start..m.end].trim_end().to_string()
+                } else {
+                    bullet(m.depth).to_string()
+                };
+                let pad = (m.end - m.start).saturating_sub(mark.width()).max(1);
+                lead.push(Atom::deco(&format!("{mark}{}", " ".repeat(pad)), Style::default().fg(DIM)));
+                start = m.end;
+                if let Some((a, b, checked)) = info.task {
+                    if a == start {
+                        lead.push(Atom::deco(if checked { "☑ " } else { "☐ " }, Style::default().fg(DIM)));
+                        start = (b + 1).min(len);
+                    }
+                }
+            }
+            let hang_w = wsum(&lead) - wsum(&bars);
+            let mut hanging = bars.clone();
+            if hang_w > 0 {
+                hanging.push(Atom::deco(&" ".repeat(hang_w.min(width / 2)), Style::default()));
+            } else {
+                // a list item's later lines: hang under their own indent
+                let indent = text[start..].bytes().take_while(|b| *b == b' ').count();
+                if indent > 0 {
+                    hanging.push(Atom::deco(&" ".repeat(indent.min(width / 2)), Style::default()));
+                }
+            }
+            let atoms = inline(text, start..len, info, false, Style::default());
+            wrap(lead, &hanging, atoms, width, len)
+        }
+    }
+}
+
+/// The rows of every line of a table but skip (shown raw), as a grid whose
+/// cells wrap within their column
+pub fn table_rows(ctx: &Ctx, t: &Table, skip: Option<usize>) -> HashMap<usize, Vec<Row>> {
+    let border = Style::default().fg(RULE);
+    let cols = t.rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
+    let mut out = HashMap::new();
+    if cols == 0 {
+        return out;
+    }
+    // Each cell's content, as cells to wrap
+    let cells: Vec<(usize, Vec<Vec<Atom>>)> = t
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(ri, (line, ranges))| {
+            let text = &ctx.lines[*line];
+            let info = &ctx.an.lines[*line];
+            let base = if ri == 0 { Style::default().add_modifier(Modifier::BOLD) } else { Style::default() };
+            let atoms = ranges
+                .iter()
+                .map(|r| {
+                    let s = &text[r.clone()];
+                    let a = r.start + (s.len() - s.trim_start().len());
+                    let b = r.end - (s.len() - s.trim_end().len());
+                    inline(text, a..b.max(a), info, false, base)
+                })
+                .collect();
+            (*line, atoms)
+        })
+        .collect();
+
+    // Column widths: each column's widest cell, shrunk to fit the window
+    let mut desired = vec![3usize; cols];
+    for (_, row) in &cells {
+        for (c, atoms) in row.iter().enumerate() {
+            desired[c] = desired[c].max(wsum(atoms) + 2);
+        }
+    }
+    let budget = ctx.width.saturating_sub(cols + 1).max(cols * 4);
+    let widths = allocate(&desired, budget);
+
+    let line_of = |l: &str, m: &str, r: &str| -> Vec<Atom> {
+        let mut atoms = vec![Atom::deco(l, border)];
+        for (c, w) in widths.iter().enumerate() {
+            atoms.push(Atom::deco(&"─".repeat(*w), border));
+            atoms.push(Atom::deco(if c + 1 == cols { r } else { m }, border));
+        }
+        atoms
+    };
+    let n = cells.len();
+    for (ri, (line, row)) in cells.iter().enumerate() {
+        let len = ctx.lines[*line].len();
+        if Some(*line) == skip {
+            continue;
+        }
+        let wrapped: Vec<Vec<Row>> = (0..cols)
+            .map(|c| {
+                let atoms = row.get(c).cloned().unwrap_or_default();
+                wrap(Vec::new(), &[], atoms, widths[c] - 2, len)
+            })
+            .collect();
+        let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+        let mut rows = Vec::new();
+        if ri == 0 {
+            rows.push(Row { atoms: line_of("┌", "┬", "┐"), start: 0, end: 0, fill: None });
+        }
+        for f in 0..height {
+            let mut atoms = vec![Atom::deco("│", border)];
+            for (c, w) in widths.iter().enumerate() {
+                atoms.push(Atom::deco(" ", Style::default()));
+                let frag = wrapped[c].get(f).map(|r| r.atoms.clone()).unwrap_or_default();
+                let fw = wsum(&frag);
+                atoms.extend(frag);
+                atoms.push(Atom::deco(&" ".repeat(w.saturating_sub(fw + 1)), Style::default()));
+                atoms.push(Atom::deco("│", border));
+            }
+            rows.push(Row { atoms, start: 0, end: len, fill: None });
+        }
+        if ri == n - 1 {
+            rows.push(Row { atoms: line_of("└", "┴", "┘"), start: len, end: len, fill: None });
+        } else if ri > 0 {
+            rows.push(Row { atoms: line_of("├", "┼", "┤"), start: len, end: len, fill: None });
+        }
+        // the rows' byte ranges, for the cursor and clicks
+        let firsts: Vec<Option<usize>> = rows.iter().map(|r| r.atoms.iter().find_map(|a| a.src)).collect();
+        for (i, r) in rows.iter_mut().enumerate() {
+            if let Some(s) = firsts[i] {
+                r.start = s;
+                r.end = firsts[i + 1..].iter().flatten().next().copied().unwrap_or(len);
+            }
+        }
+        out.insert(*line, rows);
+    }
+    if Some(t.delim) != skip {
+        let len = ctx.lines[t.delim].len();
+        let mut atoms = line_of("├", "┼", "┤");
+        atoms[0].src = Some(0);
+        out.insert(t.delim, vec![Row { atoms, start: 0, end: len, fill: None }]);
+    }
+    out
+}
+
+fn allocate(desired: &[usize], budget: usize) -> Vec<usize> {
+    let total: usize = desired.iter().sum();
+    if total <= budget {
+        return desired.to_vec();
+    }
+    let mut widths = desired.to_vec();
+    let mut locked = vec![false; desired.len()];
+    let mut left = budget;
+    let mut free = desired.len();
+    loop {
+        let share = left / free.max(1);
+        let mut changed = false;
+        for i in 0..desired.len() {
+            if !locked[i] && desired[i] <= share {
+                locked[i] = true;
+                left -= desired[i];
+                free -= 1;
+                changed = true;
+            }
+        }
+        if !changed || free == 0 {
+            break;
+        }
+    }
+    let share = left / free.max(1);
+    let mut extra = left - share * free;
+    for i in 0..desired.len() {
+        if !locked[i] {
+            widths[i] = share.max(4);
+            if extra > 0 {
+                widths[i] += 1;
+                extra -= 1;
+            }
+        }
+    }
+    widths
+}
+
+/// Where byte col of a line sits in its rows: the row and the column
+pub fn cursor_xy(rows: &[Row], col: usize) -> (usize, usize) {
+    for (ri, r) in rows.iter().enumerate() {
+        let mut x = 0;
+        for a in &r.atoms {
+            if a.src == Some(col) {
+                return (ri, x);
+            }
+            x += a.w;
+        }
+    }
+    let last = rows.len() - 1;
+    for (ri, r) in rows.iter().enumerate() {
+        if r.atoms.iter().any(|a| a.src.is_some()) && col >= r.start && (col < r.end || ri == last) {
+            return (ri, r.width());
+        }
+    }
+    (last, rows[last].width())
+}
+
+/// The byte a click at column x of a row puts the cursor at
+pub fn hit(rows: &[Row], ri: usize, x: usize, len: usize) -> usize {
+    let row = &rows[ri];
+    let mut acc = 0;
+    for (ai, a) in row.atoms.iter().enumerate() {
+        if x < acc + a.w {
+            return match a.src {
+                Some(s) => s,
+                None => row.atoms[ai..].iter().find_map(|a| a.src).unwrap_or(row.start),
+            };
+        }
+        acc += a.w;
+    }
+    if ri + 1 == rows.len() || rows[ri + 1..].iter().all(|r| r.atoms.iter().all(|a| a.src.is_none())) {
+        return len;
+    }
+    match row.atoms.iter().rev().find(|a| a.src.is_some()) {
+        Some(a) => (a.src.unwrap() + a.sym.len()).min(row.end),
+        None => row.start,
+    }
+}

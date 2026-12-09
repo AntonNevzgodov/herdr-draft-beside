@@ -1,0 +1,11 @@
+[package]
+name = "draft-editor"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+diffy = "0.5.2"
+pulldown-cmark = "0.13.6"
+ratatui = "0.30.2"
+unicode-segmentation = "1.14.0"
+unicode-width = "0.2.3"
