@@ -8,6 +8,18 @@ local log = require('render-markdown.core.log')
 ---@field start_col integer
 ---@field opts render.md.mark.Opts
 ---@field replace? render.md.mark.Line[]
+---@field sources? render.md.mark.Source[]
+---@field next_row? integer
+---@field fill_row? integer
+
+---draft-beside: where a replacing line's characters come from in its row:
+---they start offset cells in, and units[i] is width cells showing source
+---column col; stop is the column past the line's text
+---@class render.md.mark.Source
+---@field row integer
+---@field offset integer
+---@field units { width: integer, col: integer }[]
+---@field stop integer
 
 ---@alias render.md.mark.Conceal boolean|render.md.Element
 
@@ -76,7 +88,8 @@ end
 ---@param config render.md.base.Config
 ---@param node render.md.Node
 ---@param lines render.md.mark.Line[]
-function Marks:replace(config, node, lines)
+---@param sources? render.md.mark.Source[]
+function Marks:replace(config, node, lines, sources)
     self:insert(config, {
         conceal = true,
         start_row = node.start_row,
@@ -87,6 +100,7 @@ function Marks:replace(config, node, lines)
             conceal_lines = '',
         },
         replace = lines,
+        sources = sources,
     })
 end
 

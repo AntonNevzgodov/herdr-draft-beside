@@ -43,6 +43,17 @@ function M.update(buf, win, event, force)
     M.updater.new(buf, win, force):start()
 end
 
+---draft-beside: updates at once, not scheduled, so the rows the cursor is
+---now on show before Neovim scrolls to them
+---@param buf integer
+---@param win integer
+function M.update_now(buf, win)
+    local updater = M.updater.new(buf, win, false)
+    if env.valid(buf, win) then
+        updater:run()
+    end
+end
+
 ---@class render.md.ui.Updater
 ---@field private buf integer
 ---@field private win integer
@@ -171,8 +182,37 @@ function Updater:display()
     local range = self:hidden()
     self.decorator:display(M.ns, function(extmark)
         return self:hide(extmark, range)
-    end)
+    end, self:gutter())
     state.on.render({ buf = self.buf, win = self.win })
+end
+
+---draft-beside: in a window with line numbers, the gutter for virtual lines
+---that replace rows: the fold column, then the row's number on its first
+---line, right-aligned as Neovim draws it
+---@private
+---@return (fun(row: integer, first: boolean): render.md.mark.Line)?
+function Updater:gutter()
+    local win = self.win
+    if not vim.api.nvim_win_is_valid(win) or not vim.wo[win].number then
+        return nil
+    end
+    local info = vim.fn.getwininfo(win)[1]
+    local textoff = info and info.textoff or 0
+    local fold = tonumber(vim.wo[win].foldcolumn) or 0
+    local number = textoff - fold
+    if number <= 0 then
+        return nil
+    end
+    return function(row, first)
+        local text = first and tostring(row + 1) or ''
+        local line = {} ---@type render.md.mark.Line
+        if fold > 0 then
+            line[#line + 1] = { (' '):rep(fold), 'FoldColumn' }
+        end
+        local pad = math.max(number - 1 - #text, 0)
+        line[#line + 1] = { (' '):rep(pad) .. text .. ' ', 'LineNr' }
+        return line
+    end
 end
 
 ---@private

@@ -18,3 +18,18 @@ this copy, and draft-beside changes it where rich mode needs to:
   heading has no background, and `heading.below_start`, per level, the line's first characters in
   place of the repeated one (a corner joining a bar before the heading), and
   `heading.repeat_linebreak`, an inline icon repeated on a wrapped heading's later rows
+- `lib/replacements.lua`, `lib/decorator.lua`, `core/ui.lua`: in a window with line numbers, the
+  virtual lines that replace rows (wrapped table rows) carry the row's number
+- `lib/display.lua`, `parser/table.lua`, `render/markdown/table.lua`, `lib/marks.lua`,
+  `lib/replacements.lua`, `lib/decorator.lua`: `Replacements.shown`, per buffer the replacing
+  virtual lines on show (wrapped table rows) with the source row and columns each
+  of their characters shows, so the editor can put a click on one where it hit (`display.line`
+  fills those columns, `Parser.wrap` also returns each line's units)
+- `lib/replacements.lua`: replacing virtual lines sit below the visible row before the rows they
+  replace, not above the one after; Neovim 0.12 cannot scroll up past virtual lines above a row
+  that follows concealed rows
+- `core/ui.lua`: `update_now`, an update run at once, so a line the cursor is put on by a click
+  shows as itself before Neovim scrolls to it
+- `request/view.lua`: the whole buffer is rendered, not the rows around the view, so the
+  redrawn rows do not change while scrolling over them
+- `render/inline/link.lua`: an autolink keeps its `<` and `>`; the editor shows links in full

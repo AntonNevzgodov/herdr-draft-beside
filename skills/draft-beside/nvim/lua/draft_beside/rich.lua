@@ -178,8 +178,13 @@ end, { force = true })
 
 -- Neovim's own markdown_inline highlights with that predicate on the
 -- strikethrough and on the delimiters it conceals; left as they are if the
--- query's text doesn't have those patterns
-local function guard_strikethrough()
+-- query's text doesn't have those patterns.
+--
+-- And links shown in full, URL and brackets, after the link icon: Neovim
+-- wraps a line by its text with hidden characters counted, so hidden URLs
+-- would cut the line's rows short. The query's hiding of the brackets and
+-- URLs of links and images is dropped.
+local function inline_query()
   local parts = {}
   for _, file in ipairs(vim.treesitter.query.get_files('markdown_inline', 'highlights')) do
     local f = io.open(file)
@@ -192,11 +197,16 @@ local function guard_strikethrough()
     '((strikethrough) @markup.strikethrough (#draft-beside-styled? @markup.strikethrough))')
   local concealed
   text, concealed = text:gsub('(%(emphasis_delimiter%)%s*%]%s*@conceal)', '%1 (#draft-beside-styled? @conceal)')
-  if strikes == 1 and concealed == 1 then
+  if strikes ~= 1 or concealed ~= 1 then
+    text = table.concat(parts, '\n')
+  end
+  local links
+  text, links = text:gsub('(@markup%.link)%s*%(#set! conceal ""%)', '%1')
+  if strikes + concealed + links > 0 then
     vim.treesitter.query.set('markdown_inline', 'highlights', text)
   end
 end
-guard_strikethrough()
+inline_query()
 
 -- ── tokens: URLs, mentions, channels, emoji names ──────────────────────────
 -- Text mode colours them with regex syntax (look.lua), which rich mode turns
@@ -359,6 +369,127 @@ function M.refresh()
   if M.on and plugin and d.valid() then
     plugin.render({ buf = d.buf })
   end
+end
+
+-- ── clicks on redrawn rows ──────────────────────────────────────────────────
+-- A line wrapped by what it shows and a table row wider than the window are
+-- drawn as virtual lines above the next line. Neovim puts a click on them on
+-- that next line; these put it on the text the click hit.
+
+local function squeeze(s)
+  return (s:gsub('%s', ''))
+end
+
+-- The source position, {row (1-based), byte col}, under the mouse when it is
+-- on a redrawn row, else nil
+function M.mouse_target()
+  if not (M.on and plugin) then
+    return nil
+  end
+  local pos = vim.fn.getmousepos()
+  local win = pos.winid
+  if win == 0 or pos.line == 0 or not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= d.buf then
+    return nil
+  end
+  local group
+  for _, g in ipairs(require('render-markdown.lib.replacements').shown[d.buf] or {}) do
+    if g.next_row == pos.line - 1 then
+      group = g
+      break
+    end
+  end
+  if not (group and group.sources) then
+    return nil
+  end
+  -- Above its line's first row, the click is on a virtual line
+  local info = vim.fn.getwininfo(win)[1]
+  local text_row = vim.fn.screenpos(win, pos.line, 1).row
+  if text_row ~= 0 and pos.screenrow >= text_row then
+    return nil
+  end
+  -- Which of the lines: they are the filler over the line fill_row, so
+  -- counted from the window's top, past the rows of the lines before it and
+  -- the filler scrolled off over the first
+  local view = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+  local function height(first, last)
+    return vim.api.nvim_win_text_height(win, { start_row = first - 1, end_row = last - 1 })
+  end
+  local fill_line = group.fill_row + 1
+  if fill_line < view.topline then
+    return nil
+  end
+  local hidden_fill = height(view.topline, view.topline).fill - view.topfill
+  local before = -hidden_fill
+  if fill_line > view.topline then
+    before = height(view.topline, fill_line - 1).all - hidden_fill
+  end
+  local lines = group.opts.virt_lines
+  -- other virtual lines over that line come before the group's
+  local others = height(fill_line, fill_line).fill - #lines
+  local guess = pos.winrow - before - others
+  -- The row's text picks among the lines, the nearest to the guess when
+  -- several show it
+  local cells = {}
+  for c = info.wincol, info.wincol + info.width - 1 do
+    cells[#cells + 1] = vim.fn.screenstring(pos.screenrow, c)
+  end
+  local shown = squeeze(table.concat(cells))
+  local best
+  for i, line in ipairs(lines) do
+    local text = {}
+    for _, chunk in ipairs(line) do
+      text[#text + 1] = chunk[1]
+    end
+    if squeeze(table.concat(text)) == shown and (not best or math.abs(i - guess) < math.abs(best - guess)) then
+      best = i
+    end
+  end
+  local source = group.sources[best or guess]
+  if not source then
+    return nil
+  end
+  local x = pos.wincol - 1 - (group.opts.virt_lines_leftcol and 0 or info.textoff) - source.offset
+  local col = source.units[1] and source.units[1].col or source.stop
+  if x >= 0 then
+    col = source.stop
+    local at = 0
+    for _, unit in ipairs(source.units) do
+      if x < at + unit.width then
+        col = unit.col
+        break
+      end
+      at = at + unit.width
+    end
+  end
+  return { source.row + 1, col }
+end
+
+local pending, move_to_target
+-- The keys for a mouse key: the key, then the cursor moved to what it hit
+-- on a redrawn row
+function M.mouse_keys(key)
+  local target = M.mouse_target()
+  if not target then
+    return key
+  end
+  local win = vim.fn.getmousepos().winid
+  pending = { win = win, pos = target, view = vim.api.nvim_win_call(win, vim.fn.winsaveview) }
+  -- Neovim scrolls to the line it puts the click on, off screen when the
+  -- rows fill the window, and to the hidden line they show: rich mode draws
+  -- that line as itself at once, and the view stays put
+  move_to_target = move_to_target or require('modeless').cmd(function()
+    local p = pending
+    pending = nil
+    if not (p and vim.api.nvim_win_is_valid(p.win)) then
+      return
+    end
+    pcall(vim.api.nvim_win_set_cursor, p.win, p.pos)
+    require('render-markdown.core.ui').update_now(d.buf, p.win)
+    vim.api.nvim_win_call(p.win, function()
+      vim.fn.winrestview({ topline = p.view.topline, topfill = p.view.topfill })
+    end)
+  end)
+  return key .. move_to_target
 end
 
 function M.toggle()

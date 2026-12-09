@@ -61,24 +61,13 @@ function Render:run()
         priority = 1000,
         hl_group = self.config.highlight_title,
     })
+    -- draft-beside: an autolink keeps its < and >, nothing of a link hidden
     if self.data.autolink then
-        self:hide(self.node.start_col, 1)
         self.marks:over(self.config, 'link', self.node, {
             priority = 1000,
             hl_group = self.data.icon[2],
         })
-        self:hide(self.node.end_col - 1, 1)
     end
-end
-
----@private
----@param col integer
----@param length integer
-function Render:hide(col, length)
-    self.marks:add(self.config, true, self.node.start_row, col, {
-        end_col = col + length,
-        conceal = '',
-    })
 end
 
 return Render

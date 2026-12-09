@@ -56,11 +56,13 @@ function Decorator:clear(ns)
         extmark:hide(ns, self.buf)
     end
     self.generated = {}
+    replacements.shown[self.buf] = nil
 end
 
 ---@param ns integer
 ---@param hide fun(extmark: render.md.Extmark): boolean
-function Decorator:display(ns, hide)
+---@param gutter? fun(row: integer, first: boolean): render.md.mark.Line
+function Decorator:display(ns, hide, gutter)
     local visible = {} ---@type render.md.Mark[]
     for _, extmark in ipairs(self.marks) do
         if hide(extmark) then
@@ -72,7 +74,8 @@ function Decorator:display(ns, hide)
     end
 
     local line_count = vim.api.nvim_buf_line_count(self.buf)
-    local generated = replacements.resolve(visible, line_count)
+    local generated = replacements.resolve(visible, line_count, gutter)
+    replacements.shown[self.buf] = generated
     local current = {} ---@type render.md.Mark[]
     for _, extmark in ipairs(self.generated) do
         current[#current + 1] = extmark:get()

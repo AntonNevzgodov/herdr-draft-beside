@@ -45,6 +45,16 @@ function M.setup()
     { desc = 'Ctrl+Shift+?: show keybinds', lhs = '<C-S-/>', typing = help, selecting = help, normal = help },
   })
 
+  -- A click or drag on a row rich mode redraws goes to the text it shows
+  for _, key in ipairs({ '<LeftMouse>', '<LeftDrag>' }) do
+    local keys = function()
+      return require('draft_beside.rich').mouse_keys(key)
+    end
+    modeless.map({
+      { desc = key .. ' on a redrawn row', lhs = key, typing = keys, selecting = keys, normal = keys },
+    })
+  end
+
   -- Notes. Outside the draft (the ask box) these keys keep their plain behaviour.
   local wrap = cmd(notes.wrap)
   modeless.map({

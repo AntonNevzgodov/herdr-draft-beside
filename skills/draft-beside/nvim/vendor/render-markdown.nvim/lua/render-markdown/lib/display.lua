@@ -1,3 +1,5 @@
+local str = require('render-markdown.lib.str')
+
 ---@class render.md.Display
 local M = {}
 
@@ -38,10 +40,37 @@ function M.prefix(context, marks, node)
     return line:text(source:sub(col + 1)):get()
 end
 
+---draft-beside: with cols, each character of the result appends to it the
+---source column it shows (inline text and a concealed range's replacement
+---the column they sit at)
 ---@param context render.md.request.Context
 ---@param body render.md.node.Body
+---@param cols? integer[]
 ---@return render.md.mark.Line
-function M.line(context, body)
+function M.line(context, body, cols)
+    local line = context.config:line()
+    ---@param text string
+    ---@param col integer
+    ---@param advance boolean whether each character moves the column on
+    local function track(text, col, advance)
+        if not cols then
+            return
+        end
+        for _, char in ipairs(str.chars(text)) do
+            cols[#cols + 1] = col
+            if advance then
+                col = col + #char
+            end
+        end
+    end
+    ---@param value { line: render.md.mark.Line }
+    ---@param col integer
+    local function inline_text(value, col)
+        line:extend(value.line)
+        for _, text in ipairs(value.line) do
+            track(text[1], col, false)
+        end
+    end
     ---@type table<integer, true>
     local boundaries = {
         [body.start_col] = true,
@@ -72,12 +101,11 @@ function M.line(context, body)
     local columns = vim.tbl_keys(boundaries)
     table.sort(columns)
 
-    local line = context.config:line()
     for i = 1, #columns - 1 do
         local col, stop = columns[i], columns[i + 1]
         for _, value in ipairs(inline) do
             if value.col == col then
-                line:extend(value.line)
+                inline_text(value, col)
             end
         end
         local groups = { context.config.padding.highlight } ---@type render.md.mark.Hl[]
@@ -96,24 +124,24 @@ function M.line(context, body)
             if col >= range[1] and col < range[2] then
                 hidden = true
                 if col == math.max(range[1], body.start_col) then
-                    line:text(
-                        context.conceal:replacement(range.replacement),
-                        groups
-                    )
+                    local replacement =
+                        context.conceal:replacement(range.replacement)
+                    line:text(replacement, groups)
+                    track(replacement, col, false)
                 end
                 break
             end
         end
         if not hidden then
-            line:text(
-                body.text:sub(col - body.start_col + 1, stop - body.start_col),
-                groups
-            )
+            local text =
+                body.text:sub(col - body.start_col + 1, stop - body.start_col)
+            line:text(text, groups)
+            track(text, col, true)
         end
     end
     for _, value in ipairs(inline) do
         if value.col == body.end_col then
-            line:extend(value.line)
+            inline_text(value, body.end_col)
         end
     end
     return line:get()

@@ -30,6 +30,7 @@ local str = require('render-markdown.lib.str')
 ---@field width integer
 ---@field space render.md.table.cell.Space
 ---@field units? render.md.table.Unit[]
+---@field cols? integer[] draft-beside: the source column of each unit
 
 ---@class render.md.table.cell.Space
 ---@field left integer
@@ -178,14 +179,16 @@ function Parser:parse(root, marks)
                 local node = cell.node
                 local left = str.spaces('start', node.text)
                 local right = str.spaces('end', node.text)
+                local cols = {} ---@type integer[]
                 local line = display.line(self.context, {
                     start_row = node.start_row,
                     end_row = node.end_row,
                     start_col = node.start_col + left,
                     end_col = node.end_col - right,
                     text = node.text:sub(left + 1, #node.text - right),
-                })
+                }, cols)
                 cell.units = Parser.units(line)
+                cell.cols = #cols == #cell.units and cols or nil
 
                 local width, smallest = Parser.measure(cell.units)
                 desired[i] = math.max(desired[i], 2 * padding + width)
@@ -395,11 +398,13 @@ function Parser.allocate(desired, minimum, budget)
     return widths
 end
 
+---draft-beside: also returns, per line, the range of units it shows
 ---@param units render.md.table.Unit[]
 ---@param width integer
----@return render.md.mark.Line[]
+---@return render.md.mark.Line[], integer[][]
 function Parser.wrap(units, width)
     local result = {} ---@type render.md.mark.Line[]
+    local spans = {} ---@type integer[][]
     local first = 1
     while first <= #units do
         local last = first - 1
@@ -434,12 +439,16 @@ function Parser.wrap(units, width)
             end
         end
         result[#result + 1] = line
+        spans[#spans + 1] = { first, last }
         first = next_unit
         while first <= #units and str.whitespace(units[first].text) do
             first = first + 1 ---@type integer
         end
     end
-    return #result > 0 and result or { {} }
+    if #result == 0 then
+        return { {} }, { { 1, 0 } }
+    end
+    return result, spans
 end
 
 ---@param line render.md.mark.Line

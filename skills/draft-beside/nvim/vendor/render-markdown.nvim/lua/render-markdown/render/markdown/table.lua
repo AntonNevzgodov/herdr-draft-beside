@@ -7,6 +7,7 @@ local str = require('render-markdown.lib.str')
 ---@class render.md.render.Table: render.md.Render
 ---@field private config render.md.table.Config
 ---@field private data render.md.table.Data
+---@field private row_sources render.md.mark.Source[] draft-beside: those of the wrapped row being drawn
 local Render = setmetatable({}, Base)
 Render.__index = Render
 
@@ -49,7 +50,7 @@ function Render:run()
         end
 
         if lines then
-            self.marks:replace(self.config, row.node, lines)
+            self.marks:replace(self.config, row.node, lines, self.row_sources)
         end
     end
 end
@@ -150,19 +151,24 @@ function Render:wrapped_row(row)
     local highlight = header and self.config.head or self.config.row
 
     local cells = {} ---@type render.md.mark.Line[][]
+    local spans = {} ---@type integer[][][]
     local height = 1
     for i, cell in ipairs(row.cells) do
         local col = self.data.cols[i]
         local units = assert(cell.units, 'missing cell units')
-        cells[i] = Parser.wrap(units, col.width - 2 * padding)
+        cells[i], spans[i] = Parser.wrap(units, col.width - 2 * padding)
         height = math.max(height, #cells[i])
     end
 
     local lines = {} ---@type render.md.mark.Line[]
+    local sources = {} ---@type render.md.mark.Source[]
+    local _, source = row.node:line('first', 0)
     for fragment = 1, height do
         local line = self:line()
             :extend(prefixes[row.node.start_row])
             :text(icon, highlight)
+        local shown = {} ---@type { width: integer, col: integer }[]
+        local offset = line:width() - str.width(icon)
         for i, col in ipairs(self.data.cols) do
             local cell = Parser.align(
                 cells[i][fragment] or {},
@@ -171,12 +177,50 @@ function Render:wrapped_row(row)
                 padding,
                 highlight
             )
+            self:cell_source(shown, row.cells[i], spans[i][fragment], cell, icon)
             line:extend(cell)
             line:text(icon, highlight)
         end
+        shown[#shown + 1] = { width = str.width(icon), col = row.node.end_col }
         lines[#lines + 1] = line:get()
+        ---@type render.md.mark.Source
+        sources[fragment] = {
+            row = row.node.start_row,
+            offset = offset,
+            units = shown,
+            stop = source and #source or row.node.end_col,
+        }
     end
+    self.row_sources = sources
     return lines
+end
+
+---draft-beside: where one cell of a wrapped row's line comes from, appended
+---to shown: the border before it, its padding and its characters
+---@private
+---@param shown { width: integer, col: integer }[]
+---@param cell? render.md.table.row.Cell
+---@param span? integer[]
+---@param aligned render.md.mark.Line the cell's padded text
+---@param icon string
+function Render:cell_source(shown, cell, span, aligned, icon)
+    local start = cell and cell.node.start_col or 0
+    shown[#shown + 1] = { width = str.width(icon), col = math.max(start - 1, 0) }
+    local units, cols = cell and cell.units or {}, cell and cell.cols
+    local first, last = span and span[1] or 1, span and span[2] or 0
+    local text_start = cols and cols[first] or start
+    local text_stop = cols and last >= first and cols[last] + #units[last].text
+        or text_start
+    local left = aligned[1] and str.width(aligned[1][1]) or 0
+    local right = #aligned > 1 and str.width(aligned[#aligned][1]) or 0
+    shown[#shown + 1] = { width = left, col = text_start }
+    for i = first, last do
+        shown[#shown + 1] = {
+            width = units[i].width,
+            col = cols and cols[i] or text_start,
+        }
+    end
+    shown[#shown + 1] = { width = right, col = text_stop }
 end
 
 ---@private
@@ -271,6 +315,13 @@ function Render:border_row(row, position, lines)
     if lines then
         local index = position == 'above' and 1 or #lines + 1
         table.insert(lines, index, output)
+        -- a click on the border goes to the row's start
+        table.insert(self.row_sources, index, {
+            row = row.node.start_row,
+            offset = 0,
+            units = {},
+            stop = row.node.start_col,
+        })
     else
         self.marks:add(self.config, 'virtual_lines', start_row, 0, {
             virt_lines = { output },

@@ -14,11 +14,9 @@ View.__index = View
 function View.new(buf)
     local self = setmetatable({}, View)
     self.buf = buf
-    local ranges = {} ---@type render.md.Range[]
-    for _, win in ipairs(env.buf.wins(buf)) do
-        ranges[#ranges + 1] = env.range(buf, win, 10)
-    end
-    self.ranges = interval.coalesce(ranges)
+    -- draft-beside: the whole buffer, a draft being short, so the rows it
+    -- redraws do not change as the view scrolls over them
+    self.ranges = { { 0, vim.api.nvim_buf_line_count(buf) } }
     return self
 end
 

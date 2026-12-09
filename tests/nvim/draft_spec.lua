@@ -1483,6 +1483,114 @@ T.test('Rich mode: quotes keep their bar on wrapped rows; Slack folds nested one
   T.eq({ '▎▎ two', '▎ ▎ three' }, { markdown[3], markdown[4] }, 'markdown: nested quotes')
 end)
 
+T.test('Rich mode: links show in full, URL and brackets, after their icon', function()
+  local rows
+  with_rich('markdown', function()
+    api.nvim_buf_set_lines(d.buf, 0, -1, false,
+      { 'See [the doc](https://x.io/a) and <https://y.io/b>', '![pic](https://z.io/c.png)', 'x' })
+    api.nvim_win_set_cursor(draft_win, { 3, 0 })
+    real_toggle()
+    T.wait(50)
+    rows = window_rows(2)
+  end)
+  T.eq(true, rows[1]:find('[the doc](https://x.io/a)', 1, true) ~= nil, 'the link in full: ' .. rows[1])
+  T.eq(true, rows[1]:find('<https://y.io/b>', 1, true) ~= nil, 'the autolink with its brackets')
+  T.eq(true, rows[2]:find('![pic](https://z.io/c.png)', 1, true) ~= nil, 'the image in full: ' .. rows[2])
+  T.eq(true, rows[1]:find('See %S+ %[the doc%]') ~= nil, 'an icon before the link')
+end)
+
+T.test('Rich mode: a click on a wide table row puts the cursor on the text it hit, the view kept', function()
+  local words = {}
+  for i = 1, 30 do
+    words[#words + 1] = 'm' .. i
+  end
+  local row = '| Internal route | ' .. table.concat(words, ' ') .. ' |'
+  local lines = { 'top', '', '| Term | Meaning |', '| -- | -- |', '| Gateway | short |', row }
+  -- rows enough that the line the table's rows sit above is off screen
+  for i = 1, 10 do
+    lines[#lines + 1] = '| Filler ' .. i .. ' | ' .. table.concat(words, ' ') .. ' |'
+  end
+  vim.list_extend(lines, { '', 'x' })
+  local got, top = {}, {}
+  with_rich('markdown', function()
+    api.nvim_buf_set_lines(d.buf, 0, -1, false, lines)
+    api.nvim_win_set_cursor(draft_win, { #lines, 0 })
+    api.nvim_win_set_cursor(draft_win, { 1, 0 })
+    real_toggle()
+    T.wait(50)
+    local all = window_rows(20)
+    local info = vim.fn.getwininfo(draft_win)[1]
+    local first = vim.fn.screenpos(draft_win, 1, 1).row
+    -- the row's first line, on "route"; its second line, on its first word
+    local targets = {}
+    for r, text in ipairs(all) do
+      if text:find('Internal route', 1, true) then
+        targets[#targets + 1] = { r, 'route' }
+        targets[#targets + 1] = { r + 1, all[r + 1]:match('m%d+') }
+        break
+      end
+    end
+    for _, t in ipairs(targets) do
+      api.nvim_win_set_cursor(draft_win, { 1, 0 })
+      T.wait(50)
+      local text = window_rows(t[1])[t[1]]
+      local at = text:find(t[2], 1, true)
+      local col = info.wincol - 1 + info.textoff + vim.fn.strdisplaywidth(text:sub(1, at - 1))
+      local w0 = vim.fn.line('w0', draft_win)
+      api.nvim_input_mouse('left', 'press', '', 0, first - 1 + t[1] - 1, col)
+      T.wait()
+      api.nvim_input_mouse('left', 'release', '', 0, first - 1 + t[1] - 1, col)
+      T.wait(80)
+      got[#got + 1] = api.nvim_win_get_cursor(draft_win)
+      top[#top + 1] = vim.fn.line('w0', draft_win) == w0
+    end
+    T.eq({ 6, (row:find('route', 1, true)) - 1 }, got[1], 'the first line: its word')
+    T.eq(true, got[2] ~= nil, 'a second line')
+  end)
+  T.eq(6, got[2][1], 'the second line: its row')
+  T.eq(' m', row:sub(got[2][2], got[2][2] + 1), 'the second line: its word')
+  T.eq({ true, true }, top, 'the view stays')
+end)
+
+T.test('Rich mode: the wheel scrolls up past redrawn rows to the top', function()
+  local info = vim.fn.getwininfo(draft_win)[1]
+  local width = info.width - info.textoff
+  local url = 'https://example.com/' .. ('x'):rep(width)
+  local lines = { 'top' }
+  for i = 1, 6 do
+    lines[#lines + 1] = 'Line ' .. i .. ' with [a link](' .. url .. ') and words enough to wrap onto a second row of the window'
+  end
+  lines[#lines + 1] = ''
+  lines[#lines + 1] = '| Term | Meaning |'
+  lines[#lines + 1] = '| -- | -- |'
+  for i = 1, 3 do
+    lines[#lines + 1] = '| Row ' .. i .. ' | ' .. ('meaning '):rep(math.ceil(width / 6)) .. '|'
+  end
+  for i = 1, 40 do
+    lines[#lines + 1] = 'after ' .. i
+  end
+  local tops = {}
+  with_rich('markdown', function()
+    api.nvim_buf_set_lines(d.buf, 0, -1, false, lines)
+    api.nvim_win_set_cursor(draft_win, { #lines, 0 })
+    real_toggle()
+    T.wait(50)
+    for _ = 1, 40 do
+      api.nvim_input_mouse('wheel', 'up', '', 0, info.winrow + 2, 10)
+      T.wait(30)
+      tops[#tops + 1] = vim.fn.line('w0', draft_win)
+    end
+  end)
+  local back = nil
+  for i = 2, #tops do
+    if tops[i] > tops[i - 1] then
+      back = back or ('step ' .. i .. ': ' .. tops[i - 1] .. ' -> ' .. tops[i])
+    end
+  end
+  T.eq(nil, back, 'never scrolls back down')
+  T.eq(1, tops[#tops], 'reaches the top')
+end)
+
 T.test('Rich mode: URLs, mentions, channels and emoji names keep their colours, outside code', function()
   with_rich(nil, function()
     T.set('see https://x.io/a, @anton in #general :wave: `@not` mail@x.io\nx|')
