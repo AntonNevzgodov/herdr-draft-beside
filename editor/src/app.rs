@@ -1255,7 +1255,11 @@ impl App {
                 };
                 self.move_to(p, select);
             }
-            KeyCode::Char('a') if cmd => {
+            // what Ghostty sends on macOS for Cmd+←/→ and Cmd+Backspace
+            KeyCode::Char('a') if ctrl => self.move_to(Pos::new(c.line, 0), shift),
+            KeyCode::Char('e') if ctrl => self.move_to(Pos::new(c.line, self.doc.lines[c.line].len()), shift),
+            KeyCode::Char('u') if ctrl => self.doc.delete_to_line_start(),
+            KeyCode::Char('a') if sup => {
                 let last = self.doc.lines.len() - 1;
                 self.doc.anchor = Some(Pos::new(0, 0));
                 self.doc.cursor = Pos::new(last, self.doc.lines[last].len());
@@ -1707,6 +1711,7 @@ fn help_lines(agent: &str) -> Vec<(String, String)> {
         ("Ctrl+F", "find; F3 / Shift+F3 the next and previous".to_string()),
         ("Cmd+Z / Cmd+Shift+Z", format!("undo / redo, {agent}'s edits too")),
         ("Cmd+C / X / V", "copy / cut / paste".to_string()),
+        ("Cmd+A", "select all".to_string()),
         ("Option+← →", "a word left / right (Shift: select)".to_string()),
         ("Cmd+← → ↑ ↓", "line start / end, draft start / end".to_string()),
         ("Option / Cmd+Backspace", "delete a word / to the line start".to_string()),
@@ -2037,8 +2042,22 @@ mod tests {
         press(&mut h, KeyCode::Char('f'), KeyModifiers::ALT);
         assert_eq!(h.app.doc.cursor, Pos::new(0, 13), "Option+→: the next word's end");
         assert_eq!(h.app.doc.lines, vec!["one two three"], "no letters typed");
+    }
+
+    #[test]
+    fn cmd_keys_as_ghostty_sends_them_go_to_line_ends_and_delete_to_its_start() {
+        let mut h = Harness::new("one two three", 40, 8);
+        h.app.doc.cursor = Pos::new(0, 5);
         press(&mut h, KeyCode::Char('a'), KeyModifiers::CONTROL);
-        assert_eq!(h.app.doc.selection(), Some((Pos::new(0, 0), Pos::new(0, 13))), "Ctrl+A selects all");
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 0), "Cmd+← (Ctrl+A)");
+        press(&mut h, KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 13), "Cmd+→ (Ctrl+E)");
+        press(&mut h, KeyCode::Char('a'), KeyModifiers::SUPER);
+        assert_eq!(h.app.doc.selection(), Some((Pos::new(0, 0), Pos::new(0, 13))), "Cmd+A selects all");
+        h.app.doc.anchor = None;
+        h.app.doc.cursor = Pos::new(0, 8);
+        press(&mut h, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(h.app.doc.lines[0], "three", "Cmd+Backspace (Ctrl+U)");
     }
 
     #[test]
