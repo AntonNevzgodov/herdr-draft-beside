@@ -96,6 +96,9 @@ pub struct LineInfo {
     pub callout_marker: Option<Range<usize>>,
     /// A code line's syntax colours (highlight.rs)
     pub code_colors: Vec<(Range<usize>, (u8, u8, u8))>,
+    /// The code block this line belongs to, named by its first line: its
+    /// lines don't wrap but scroll sideways together
+    pub block: Option<usize>,
 }
 
 impl LineInfo {
@@ -223,6 +226,9 @@ pub fn analyze_as(lines: &[String], dialect: Dialect) -> Analysis {
                     Tag::CodeBlock(kind) => {
                         let (l0, _) = loc(r.start);
                         let l1 = last_line(&r);
+                        for info in infos.iter_mut().take(l1 + 1).skip(l0) {
+                            info.block = Some(l0);
+                        }
                         match kind {
                             CodeBlockKind::Fenced(info) => {
                                 let lang = info.split_whitespace().next().unwrap_or("").to_string();

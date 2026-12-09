@@ -7,7 +7,7 @@ use crate::mascot::Mascot;
 use crate::term::NoClear;
 use crate::doc::{Doc, Pos};
 use crate::highlight::Highlighter;
-use crate::layout::{cursor_xy, hit, line_rows, table_rows, Ctx, Row, DIM, NOTE_COLORS};
+use crate::layout::{block_width, cursor_xy, hbar_offset, hbar_thumb, hit, line_rows, table_rows, Ctx, Row, DIM, NOTE_COLORS};
 use crate::md::{analyze, analyze_as, Analysis, Dialect};
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -103,6 +103,14 @@ pub struct App {
     bar: Option<Bar>,
     /// Where in the part in view it was grabbed, and the pointer's row since
     bar_grab: Option<(usize, u16)>,
+    /// How far each code block (by its first line) is scrolled sideways,
+    /// counted in hscroll_version for the layout; the code blocks' bars on
+    /// screen (row and block), and one grabbed: its block, where in its part
+    /// in view, and the pointer's column since
+    hscroll: HashMap<usize, usize>,
+    hscroll_version: u64,
+    hbars: Vec<(u16, usize)>,
+    hbar_grab: Option<(usize, usize, u16)>,
     /// The agent's mascot, the kind it's for, and what its box shows since
     /// when, to animate it
     mascot: Option<Mascot>,
@@ -157,6 +165,7 @@ struct LayoutKey {
     raw_line: usize,
     raw_mode: bool,
     note: (Color, Color),
+    hscroll: u64,
 }
 
 impl App {
@@ -200,6 +209,10 @@ impl App {
             cursor_at: None,
             bar: None,
             bar_grab: None,
+            hscroll: HashMap::new(),
+            hscroll_version: 0,
+            hbars: Vec::new(),
+            hbar_grab: None,
             mascot: None,
             mascot_kind: String::new(),
             box_shown: (String::new(), Instant::now()),
@@ -538,7 +551,7 @@ impl App {
     }
 
     fn ctx(&self) -> Ctx<'_> {
-        Ctx { lines: &self.doc.lines, an: &self.an, width: self.width, note: self.note_colors() }
+        Ctx { lines: &self.doc.lines, an: &self.an, width: self.width, hscroll: &self.hscroll, note: self.note_colors() }
     }
 
     /// Every line's rows as they show now
@@ -549,6 +562,7 @@ impl App {
             raw_line: self.raw_line(),
             raw_mode: self.raw_mode,
             note: self.note_colors(),
+            hscroll: self.hscroll_version,
         };
         if let Some((k, rows)) = self.layout.borrow().as_ref() {
             if *k == key && self.an_version == self.doc.version {
@@ -640,6 +654,39 @@ impl App {
         self.scroll_to_offset(rows, offset);
     }
 
+    /// Scrolls a code block sideways, within its widest line
+    fn set_hscroll(&mut self, block: usize, off: usize) {
+        let total = block_width(&self.ctx(), block);
+        let off = off.min(total.saturating_sub(self.width));
+        if self.hscroll.get(&block).copied().unwrap_or(0) != off {
+            self.hscroll.insert(block, off);
+            self.hscroll_version += 1;
+        }
+    }
+
+    /// The cursor's code block scrolled so the cursor is in view
+    fn hscroll_to_cursor(&mut self) {
+        let c = self.doc.cursor;
+        let Some(block) = self.an.lines.get(c.line).and_then(|i| i.block) else { return };
+        if self.an.lines[c.line].kind != crate::md::Kind::Code {
+            return;
+        }
+        let x = unicode_width::UnicodeWidthStr::width(self.doc.lines[c.line][..c.col].replace('\t', "    ").as_str());
+        let off = self.hscroll.get(&block).copied().unwrap_or(0);
+        if x < off {
+            self.set_hscroll(block, x);
+        } else if x >= off + self.width {
+            self.set_hscroll(block, x + 1 - self.width);
+        }
+    }
+
+    /// The code block under the pointer, by the screen row
+    fn block_at(&self, row: u16) -> Option<usize> {
+        let y = row.checked_sub(self.origin.1)? as usize;
+        let &(l, _) = self.screen.get(y)?;
+        self.an.lines.get(l)?.block
+    }
+
     /// How many rows are scrolled off above the view
     fn offset_from_start(&self, rows: &[Vec<Row>]) -> usize {
         let (l, o) = self.top;
@@ -704,9 +751,12 @@ impl App {
         let rows = self.rows();
         self.clamp_top(&rows);
         if self.follow {
+            self.hscroll_to_cursor();
+            let rows = self.rows();
             self.scroll_to_cursor(&rows);
             self.follow = false;
         }
+        let rows = self.rows();
         let sel = self.doc.selection();
         let (found, current) = self.find_marks();
         let current_bg = self.dest_color();
@@ -725,6 +775,7 @@ impl App {
 
         // content
         self.screen.clear();
+        self.hbars.clear();
         let (mut l, mut o) = self.top;
         let mut y = 0;
         while y < self.height && l < rows.len() {
@@ -764,6 +815,9 @@ impl App {
                 x += a.w;
             }
             self.screen.push((l, o));
+            if let Some(b) = row.hbar {
+                self.hbars.push((sy, b));
+            }
             y += 1;
             o += 1;
         }
@@ -1145,6 +1199,16 @@ impl App {
     }
 
     fn mouse(&mut self, m: MouseEvent) {
+        // Shift+wheel scrolls sideways
+        let m = match m.kind {
+            MouseEventKind::ScrollDown if m.modifiers.contains(KeyModifiers::SHIFT) => {
+                MouseEvent { kind: MouseEventKind::ScrollRight, ..m }
+            }
+            MouseEventKind::ScrollUp if m.modifiers.contains(KeyModifiers::SHIFT) => {
+                MouseEvent { kind: MouseEventKind::ScrollLeft, ..m }
+            }
+            _ => m,
+        };
         // wheel steps add up and apply once per batch of events
         match m.kind {
             MouseEventKind::ScrollDown => {
@@ -1156,9 +1220,50 @@ impl App {
                 return;
             }
             MouseEventKind::Moved => return,
+            // sideways over a code block: a touchpad's swipe, or Shift+wheel
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                if let Some(b) = self.block_at(m.row) {
+                    let off = self.hscroll.get(&b).copied().unwrap_or(0);
+                    let off = if m.kind == MouseEventKind::ScrollRight { off + 2 } else { off.saturating_sub(2) };
+                    self.set_hscroll(b, off);
+                }
+                return;
+            }
             _ => {}
         }
         let rows = self.rows();
+        // a code block's bar: grabbed where it's pressed (its grey line
+        // brings the part in view there first), then dragged
+        let bar_at = |s: &Self, row: u16| s.hbars.iter().find(|(y, _)| *y == row).map(|&(_, b)| b);
+        let x = m.column.saturating_sub(self.origin.0) as usize;
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) if bar_at(self, m.row).is_some() && x < self.width => {
+                let b = bar_at(self, m.row).unwrap();
+                let total = block_width(&self.ctx(), b);
+                let (start, size) = hbar_thumb(self.width, total, self.hscroll.get(&b).copied().unwrap_or(0));
+                if x >= start && x < start + size {
+                    self.hbar_grab = Some((b, x - start, m.column));
+                } else {
+                    self.hbar_grab = Some((b, size / 2, m.column));
+                    self.set_hscroll(b, hbar_offset(self.width, total, x.saturating_sub(size / 2)));
+                }
+                return;
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.hbar_grab.is_some() => {
+                let (b, grab, last) = self.hbar_grab.unwrap();
+                if m.column != last {
+                    self.hbar_grab = Some((b, grab, m.column));
+                    let total = block_width(&self.ctx(), b);
+                    self.set_hscroll(b, hbar_offset(self.width, total, x.saturating_sub(grab)));
+                }
+                return;
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.hbar_grab.is_some() => {
+                self.hbar_grab = None;
+                return;
+            }
+            _ => {}
+        }
         match m.kind {
             // the scroll bar: grabbed where it's pressed (its grey line
             // brings the part in view there first), then dragged
@@ -1907,6 +2012,36 @@ mod tests {
         assert_eq!(foot(30), format!("─{}─ Ctrl+Shift+? keybinds ─", "─".repeat(4)), "the short hint");
         assert_eq!(foot(20), format!("─ 5 chars {}", "─".repeat(10)), "no room for a hint: the count alone");
         assert_eq!(foot(12), "─".repeat(12), "nothing fits but the line");
+    }
+
+    #[test]
+    fn a_code_block_scrolls_sideways_instead_of_wrapping() {
+        let long = format!("let x = \"{}\"; // end", "a".repeat(60));
+        let text = format!("top\n```rust\n{long}\nshort\n```\nafter");
+        let mut h = Harness::new(&text, 40, 12);
+        let screen = h.frame();
+        assert!(screen[4].contains("let x") && screen[5].contains("short"), "one row per code line: {screen:#?}");
+        let bar = h.app.hbars.first().copied().expect("the closing fence is a bar");
+        assert_eq!(bar.0, 6);
+        // a sideways swipe over the block
+        h.mouse(MouseEventKind::ScrollRight, 5, 4);
+        h.mouse(MouseEventKind::ScrollRight, 5, 4);
+        assert_eq!(h.app.hscroll.get(&1), Some(&4));
+        assert!(h.frame()[4].contains("= \"aaa"), "{}", h.frame()[4]);
+        // the cursor going to the line's end brings it into view
+        h.app.doc.cursor = Pos::new(2, 0);
+        press(&mut h, KeyCode::End, KeyModifiers::NONE);
+        assert!(h.frame()[4].trim_end().ends_with("// end"), "{}", h.frame()[4]);
+        // dragging the bar back to its start
+        let b = h.app.hbars[0];
+        let total = block_width(&h.app.ctx(), 1);
+        let (start, _) = hbar_thumb(h.app.width, total, h.app.hscroll[&1]);
+        let x0 = h.app.origin.0 + start as u16;
+        h.mouse(MouseEventKind::Down(MouseButton::Left), x0, b.0);
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), h.app.origin.0, b.0);
+        h.mouse(MouseEventKind::Up(MouseButton::Left), h.app.origin.0, b.0);
+        assert_eq!(h.app.hscroll.get(&1), Some(&0));
+        assert_eq!(h.app.doc.cursor.line, 2, "the bar takes the click, not the text");
     }
 
     #[test]

@@ -53,6 +53,9 @@ pub struct Row {
     pub end: usize,
     /// A whole-row background (code blocks)
     pub fill: Option<Style>,
+    /// This row is the horizontal scroll bar of the code block starting on
+    /// that line
+    pub hbar: Option<usize>,
 }
 
 impl Row {
@@ -197,7 +200,7 @@ fn finish(rows: Vec<Vec<Atom>>, len: usize) -> Vec<Row> {
         let start = firsts[i].unwrap_or(prev_end);
         let end = firsts[i + 1..].iter().flatten().next().copied().unwrap_or(len).max(start);
         prev_end = end;
-        out.push(Row { atoms, start, end, fill: None });
+        out.push(Row { atoms, start, end, fill: None, hbar: None });
     }
     out
 }
@@ -206,6 +209,8 @@ pub struct Ctx<'a> {
     pub lines: &'a [String],
     pub an: &'a Analysis,
     pub width: usize,
+    /// How far each code block (by its first line) is scrolled sideways
+    pub hscroll: &'a HashMap<usize, usize>,
     /// The agent's border and text colours, for ⟦notes⟧ to it
     pub note: (Color, Color),
 }
@@ -233,7 +238,7 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
     };
     let bars: Vec<Atom> = (0..info.quote).map(|_| Atom::deco("▎ ", bar)).collect();
 
-    if raw {
+    if raw && info.kind != Kind::Code {
         // As typed; wrapped rows hang under the text after a list marker or
         // the quote's markers
         let mut hang = 0;
@@ -255,7 +260,21 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
         Kind::Rule => {
             let mut atoms = vec![Atom { sym: "─".into(), w: 1, style: Style::default().fg(RULE), src: Some(0), target: None }];
             atoms.extend((1..width).map(|_| Atom::deco("─", Style::default().fg(RULE))));
-            vec![Row { atoms, start: 0, end: len, fill: None }]
+            vec![Row { atoms, start: 0, end: len, fill: None, hbar: None }]
+        }
+        // a code block wider than the window: its closing fence is its
+        // horizontal scroll bar, the part in view white
+        Kind::Fence(lang) if lang.is_empty() && info.block.is_some_and(|b| b != idx && block_width(ctx, b) > width) => {
+            let block = info.block.unwrap();
+            let (start, size) = hbar_thumb(width, block_width(ctx, block), ctx.hscroll.get(&block).copied().unwrap_or(0));
+            let atoms = (0..width)
+                .map(|x| {
+                    let on = x >= start && x < start + size;
+                    let style = Style::default().fg(if on { THUMB } else { DIM });
+                    Atom { sym: "─".into(), w: 1, style, src: (x == 0).then_some(0), target: None }
+                })
+                .collect();
+            vec![Row { atoms, start: 0, end: len, fill: None, hbar: Some(block) }]
         }
         Kind::Fence(lang) => {
             let style = Style::default().fg(DIM);
@@ -267,16 +286,24 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
             while wsum(&atoms) < width {
                 atoms.push(Atom::deco("─", style));
             }
-            vec![Row { atoms, start: 0, end: len, fill: None }]
+            vec![Row { atoms, start: 0, end: len, fill: None, hbar: None }]
         }
+        // a code line doesn't wrap: it shows from its block's sideways
+        // scroll on, as far as the window goes
         Kind::Code => {
             let bg = Style::default().bg(BLOCK_BG);
             let atoms = inline(text, 0..len, info, true, bg, ctx.note);
-            let mut rows = wrap(Vec::new(), &[], atoms, width, len);
-            for r in &mut rows {
-                r.fill = Some(bg);
+            let off = info.block.and_then(|b| ctx.hscroll.get(&b)).copied().unwrap_or(0);
+            let mut x = 0;
+            let mut shown = Vec::new();
+            for a in atoms {
+                if x >= off && x + a.w <= off + width {
+                    shown.push(a.clone());
+                }
+                x += a.w;
             }
-            rows
+            let start = shown.iter().find_map(|a| a.src).unwrap_or(if off > 0 { len } else { 0 });
+            vec![Row { atoms: shown, start, end: len, fill: Some(bg), hbar: None }]
         }
         Kind::Heading(level) => {
             let hs = Style::default().fg(HEADING).add_modifier(Modifier::BOLD);
@@ -300,7 +327,7 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
                 while wsum(&atoms) < width {
                     atoms.push(Atom::deco(line, rule));
                 }
-                rows.push(Row { atoms, start: len, end: len, fill: None });
+                rows.push(Row { atoms, start: len, end: len, fill: None, hbar: None });
             }
             rows
         }
@@ -354,6 +381,38 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
             wrap(lead, &hanging, atoms, width, len)
         }
     }
+}
+
+const THUMB: Color = Color::Rgb(0xe0, 0xe2, 0xea);
+
+/// A code block's widest line, in cells
+pub fn block_width(ctx: &Ctx, block: usize) -> usize {
+    ctx.an.lines[block..]
+        .iter()
+        .zip(&ctx.lines[block..])
+        .take_while(|(info, _)| info.block == Some(block))
+        .filter(|(info, _)| info.kind == Kind::Code)
+        .map(|(_, line)| line.replace('\t', "    ").width())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Where a horizontal scroll bar's part in view sits, and its size: the
+/// scroll range mapped onto the bar's free track
+pub fn hbar_thumb(width: usize, total: usize, off: usize) -> (usize, usize) {
+    if total <= width {
+        return (0, width);
+    }
+    let size = (width * width / total).clamp(1, width);
+    let (max, track) = (total - width, width - size);
+    ((off.min(max) * track + max / 2) / max, size)
+}
+
+/// The scroll offset that puts a horizontal bar's part in view at x
+pub fn hbar_offset(width: usize, total: usize, x: usize) -> usize {
+    let (_, size) = hbar_thumb(width, total, 0);
+    let (max, track) = (total.saturating_sub(width), (width - size).max(1));
+    (x.min(track) * max + track / 2) / track
 }
 
 /// The rows of every line of a table but skip (shown raw), as a grid whose
@@ -435,7 +494,7 @@ pub fn table_rows(ctx: &Ctx, t: &Table, skip: Option<usize>) -> HashMap<usize, V
         let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
         let mut rows = Vec::new();
         if ri == 0 {
-            rows.push(Row { atoms: line_of("┌", "┬", "┐"), start: 0, end: 0, fill: None });
+            rows.push(Row { atoms: line_of("┌", "┬", "┐"), start: 0, end: 0, fill: None, hbar: None });
         }
         for f in 0..height {
             let mut atoms = vec![Atom::deco("│", border)];
@@ -456,12 +515,12 @@ pub fn table_rows(ctx: &Ctx, t: &Table, skip: Option<usize>) -> HashMap<usize, V
                 atoms.push(pad);
                 atoms.push(Atom::deco("│", border));
             }
-            rows.push(Row { atoms, start: 0, end: len, fill: None });
+            rows.push(Row { atoms, start: 0, end: len, fill: None, hbar: None });
         }
         if ri == n - 1 {
-            rows.push(Row { atoms: line_of("└", "┴", "┘"), start: len, end: len, fill: None });
+            rows.push(Row { atoms: line_of("└", "┴", "┘"), start: len, end: len, fill: None, hbar: None });
         } else if ri > 0 {
-            rows.push(Row { atoms: line_of("├", "┼", "┤"), start: len, end: len, fill: None });
+            rows.push(Row { atoms: line_of("├", "┼", "┤"), start: len, end: len, fill: None, hbar: None });
         }
         // the rows' byte ranges, for the cursor and clicks
         let firsts: Vec<Option<usize>> = rows.iter().map(|r| r.atoms.iter().find_map(|a| a.src)).collect();
@@ -477,7 +536,7 @@ pub fn table_rows(ctx: &Ctx, t: &Table, skip: Option<usize>) -> HashMap<usize, V
         let len = ctx.lines[t.delim].len();
         let mut atoms = line_of("├", "┼", "┤");
         atoms[0].src = Some(0);
-        out.insert(t.delim, vec![Row { atoms, start: 0, end: len, fill: None }]);
+        out.insert(t.delim, vec![Row { atoms, start: 0, end: len, fill: None, hbar: None }]);
     }
     out
 }
@@ -571,7 +630,7 @@ mod tests {
     fn rows_of(lines: &[&str], idx: usize, width: usize, raw: bool) -> Vec<Row> {
         let lines: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
         let an = analyze(&lines);
-        line_rows(&Ctx { lines: &lines, an: &an, width, note: NOTE_COLORS }, idx, raw)
+        line_rows(&Ctx { lines: &lines, an: &an, width, hscroll: &HashMap::new(), note: NOTE_COLORS }, idx, raw)
     }
 
     fn text(row: &Row) -> String {
@@ -621,7 +680,8 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         let an = analyze(&lines);
-        let ctx = Ctx { lines: &lines, an: &an, width: 32, note: NOTE_COLORS };
+        let hs = HashMap::new();
+        let ctx = Ctx { lines: &lines, an: &an, width: 32, hscroll: &hs, note: NOTE_COLORS };
         let all = table_rows(&ctx, &an.tables[0], None);
         let body = &all[&2];
         assert!(body.len() > 2, "the long cell wraps onto more rows");
