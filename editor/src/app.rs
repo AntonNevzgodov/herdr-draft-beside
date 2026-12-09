@@ -112,11 +112,11 @@ pub struct App {
     hscroll_version: u64,
     hbars: Vec<(u16, usize)>,
     hbar_grab: Option<(usize, usize, u16)>,
-    /// The scroll gesture under way: sideways or not, and its last step. A
-    /// gesture keeps its direction until the wheel rests, so a sideways
-    /// swipe over a code block doesn't scroll the draft too, nor the other
-    /// way around.
-    gesture: Option<(bool, Instant)>,
+    /// The scroll gesture under way. Its direction is settled once it's
+    /// clear, and kept until the wheel rests, so a swipe's stray steps the
+    /// other way move nothing: a sideways swipe over a code block doesn't
+    /// scroll the draft, nor a scroll of the draft move a block sideways.
+    gesture: Option<Gesture>,
     /// The agent's mascot, the kind it's for, and what its box shows since
     /// when, to animate it
     mascot: Option<Mascot>,
@@ -128,6 +128,20 @@ pub struct App {
     last_search: String,
     find_shown: Option<u64>,
     help: bool,
+}
+
+/// A scroll gesture: its sideways and up-down steps, the steps each way not
+/// yet applied (right and down positive), its settled direction (sideways
+/// or not), the code block its sideways steps are over, and its last step's
+/// time
+struct Gesture {
+    h: usize,
+    v: usize,
+    pending_h: isize,
+    pending_v: isize,
+    sideways: Option<bool>,
+    block: Option<usize>,
+    last: Instant,
 }
 
 /// The scroll bar on screen: its column and first row, its height, the part
@@ -687,6 +701,58 @@ impl App {
         }
     }
 
+    /// A wheel step: up-down steps scroll the draft (added up and applied
+    /// once per batch of events), sideways ones the code block under the
+    /// pointer, as the gesture's settled direction allows
+    fn wheel_step(&mut self, sideways: bool, dir: isize, row: u16) {
+        let block = if sideways { self.block_at(row) } else { None };
+        // sideways steps away from a code block move nothing, and count
+        // for nothing
+        if sideways && block.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        let g = match self.gesture.take() {
+            Some(g) if now.duration_since(g.last) < GESTURE_REST => g,
+            _ => Gesture { h: 0, v: 0, pending_h: 0, pending_v: 0, sideways: None, block: None, last: now },
+        };
+        let mut g = Gesture { last: now, ..g };
+        if sideways {
+            g.h += 1;
+            g.pending_h += dir;
+            g.block = block;
+        } else {
+            g.v += 1;
+            g.pending_v += dir;
+        }
+        // settled once it's clear: sideways when it's mostly sideways steps,
+        // up-down when those outnumber them (a mouse wheel's first click)
+        if g.sideways.is_none() {
+            if g.h >= 3 && g.h > 2 * g.v {
+                g.sideways = Some(true);
+            } else if g.v > g.h {
+                g.sideways = Some(false);
+            }
+        }
+        match g.sideways {
+            Some(true) => {
+                if let Some(b) = g.block {
+                    let off = self.hscroll.get(&b).copied().unwrap_or(0) as isize + 2 * g.pending_h;
+                    self.set_hscroll(b, off.max(0) as usize);
+                }
+                g.pending_h = 0;
+                g.pending_v = 0;
+            }
+            Some(false) => {
+                self.pending_scroll += g.pending_v * SCROLL_STEP as isize;
+                g.pending_h = 0;
+                g.pending_v = 0;
+            }
+            None => {}
+        }
+        self.gesture = Some(g);
+    }
+
     /// The code block under the pointer, by the screen row
     fn block_at(&self, row: u16) -> Option<usize> {
         let y = row.checked_sub(self.origin.1)? as usize;
@@ -1216,46 +1282,19 @@ impl App {
             }
             _ => m,
         };
-        let sideways = matches!(m.kind, MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight);
-        let wheel = sideways || matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown);
-        if wheel {
-            // sideways steps away from a code block move nothing, and start
-            // no gesture
-            if sideways && self.block_at(m.row).is_none() {
-                return;
-            }
-            let now = Instant::now();
-            match self.gesture {
-                Some((dir, last)) if now.duration_since(last) < GESTURE_REST => {
-                    self.gesture = Some((dir, now));
-                    if dir != sideways {
-                        return;
-                    }
-                }
-                _ => self.gesture = Some((sideways, now)),
-            }
+        let step = match m.kind {
+            MouseEventKind::ScrollDown => Some((false, 1)),
+            MouseEventKind::ScrollUp => Some((false, -1)),
+            MouseEventKind::ScrollRight => Some((true, 1)),
+            MouseEventKind::ScrollLeft => Some((true, -1)),
+            _ => None,
+        };
+        if let Some((sideways, dir)) = step {
+            self.wheel_step(sideways, dir, m.row);
+            return;
         }
-        // wheel steps add up and apply once per batch of events
-        match m.kind {
-            MouseEventKind::ScrollDown => {
-                self.pending_scroll += SCROLL_STEP as isize;
-                return;
-            }
-            MouseEventKind::ScrollUp => {
-                self.pending_scroll -= SCROLL_STEP as isize;
-                return;
-            }
-            MouseEventKind::Moved => return,
-            // sideways over a code block: a touchpad's swipe, or Shift+wheel
-            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
-                if let Some(b) = self.block_at(m.row) {
-                    let off = self.hscroll.get(&b).copied().unwrap_or(0);
-                    let off = if m.kind == MouseEventKind::ScrollRight { off + 2 } else { off.saturating_sub(2) };
-                    self.set_hscroll(b, off);
-                }
-                return;
-            }
-            _ => {}
+        if m.kind == MouseEventKind::Moved {
+            return;
         }
         let rows = self.rows();
         // a code block's bar: grabbed where it's pressed (its grey line
@@ -2050,9 +2089,10 @@ mod tests {
         let bar = h.app.hbars.first().copied().expect("the closing fence is a bar");
         assert_eq!(bar.0, 6);
         // a sideways swipe over the block
-        h.mouse(MouseEventKind::ScrollRight, 5, 4);
-        h.mouse(MouseEventKind::ScrollRight, 5, 4);
-        assert_eq!(h.app.hscroll.get(&1), Some(&4));
+        for _ in 0..3 {
+            h.mouse(MouseEventKind::ScrollRight, 5, 4);
+        }
+        assert_eq!(h.app.hscroll.get(&1), Some(&6));
         assert!(h.frame()[4].contains("= \"aaa"), "{}", h.frame()[4]);
         // the cursor going to the line's end brings it into view
         h.app.doc.cursor = Pos::new(2, 0);
@@ -2077,23 +2117,28 @@ mod tests {
         let mut h = Harness::new(&text, 40, 12);
         let top = h.app.top;
         // a sideways swipe over the block, a little diagonal
-        for _ in 0..3 {
-            h.mouse(MouseEventKind::ScrollRight, 5, 3);
-            h.mouse(MouseEventKind::ScrollDown, 5, 3);
+        for k in 0..9 {
+            let kind = if k % 3 == 2 { MouseEventKind::ScrollDown } else { MouseEventKind::ScrollRight };
+            h.mouse(kind, 5, 3);
         }
         h.app.apply_scroll();
-        assert_eq!(h.app.hscroll.get(&0), Some(&6), "the block scrolled");
+        assert!(h.app.hscroll.get(&0).is_some_and(|o| *o > 0), "the block scrolled");
         assert_eq!(h.app.top, top, "the draft didn't");
-        // after a rest, the next gesture goes its own way
+        let off = h.app.hscroll[&0];
+        // after a rest, a scroll of the draft with the pointer on the block,
+        // starting with stray sideways steps
         h.app.gesture = None;
-        for _ in 0..3 {
-            h.mouse(MouseEventKind::ScrollDown, 5, 3);
-            h.mouse(MouseEventKind::ScrollRight, 5, 3);
+        for kind in [MouseEventKind::ScrollRight, MouseEventKind::ScrollRight, MouseEventKind::ScrollDown] {
+            h.mouse(kind, 5, 3);
+        }
+        for k in 0..9 {
+            let kind = if k % 3 == 2 { MouseEventKind::ScrollRight } else { MouseEventKind::ScrollDown };
+            h.mouse(kind, 5, 3);
         }
         h.app.apply_scroll();
         h.frame();
         assert_ne!(h.app.top, top, "the draft scrolled");
-        assert_eq!(h.app.hscroll.get(&0), Some(&6), "the block didn't");
+        assert_eq!(h.app.hscroll[&0], off, "the block didn't move");
     }
 
     #[test]
