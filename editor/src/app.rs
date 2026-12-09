@@ -140,8 +140,6 @@ pub struct App {
 struct Gesture {
     h: usize,
     v: usize,
-    pending_h: isize,
-    pending_v: isize,
     sideways: Option<bool>,
     recent: std::collections::VecDeque<bool>,
     /// The code block its sideways steps are over, and its last step's time
@@ -154,8 +152,6 @@ impl Gesture {
         Gesture {
             h: 0,
             v: 0,
-            pending_h: 0,
-            pending_v: 0,
             sideways: None,
             recent: std::collections::VecDeque::new(),
             block: None,
@@ -171,15 +167,15 @@ impl Gesture {
             self.recent.pop_front();
         }
         let Some(current) = self.sideways else {
-            // held until it's clear: sideways once it's three or more
-            // sideways steps and twice the up-down ones, up-down once those
-            // outnumber the sideways (a mouse wheel's first click)
+            // nothing moves until it's clear: sideways once it's three or
+            // more sideways steps and twice the up-down ones, up-down once
+            // those outnumber the sideways (a mouse wheel's first click).
+            // Then it moves from this step on; the steps before it stay
+            // unapplied, which would jump the view
             if sideways {
                 self.h += 1;
-                self.pending_h += dir;
             } else {
                 self.v += 1;
-                self.pending_v += dir;
             }
             let settled = if self.h >= 3 && self.h > 2 * self.v {
                 true
@@ -189,8 +185,7 @@ impl Gesture {
                 return None;
             };
             self.sideways = Some(settled);
-            let n = if settled { self.pending_h } else { self.pending_v };
-            return Some((settled, n));
+            return Some((settled, dir));
         };
         let count = |n: usize, side: bool| self.recent.iter().rev().take(n).filter(|s| **s == side).count();
         // switches: to up-down on two of the last three steps, to sideways on
@@ -2125,10 +2120,10 @@ mod tests {
         let bar = h.app.hbars.first().copied().expect("the closing fence is a bar");
         assert_eq!(bar.0, 6);
         // a sideways swipe over the block
-        for _ in 0..3 {
+        for _ in 0..4 {
             h.mouse(MouseEventKind::ScrollRight, 5, 4);
         }
-        assert_eq!(h.app.hscroll.get(&1), Some(&6));
+        assert_eq!(h.app.hscroll.get(&1), Some(&4), "moving from the third step on, two cells a step");
         assert!(h.frame()[4].contains("= \"aaa"), "{}", h.frame()[4]);
         // the cursor going to the line's end brings it into view
         h.app.doc.cursor = Pos::new(2, 0);
@@ -2193,6 +2188,18 @@ mod tests {
     fn replay(steps: &[bool]) -> Vec<Option<bool>> {
         let mut g = Gesture::new(Instant::now());
         steps.iter().map(|&s| g.step(s, 1).map(|(side, _)| side)).collect()
+    }
+
+    #[test]
+    fn a_gesture_moves_one_step_at_a_time_never_a_held_bunch() {
+        for (_, steps) in recorded() {
+            let mut g = Gesture::new(Instant::now());
+            for s in steps {
+                if let Some((_, n)) = g.step(s, 1) {
+                    assert_eq!(n, 1);
+                }
+            }
+        }
     }
 
     #[test]
