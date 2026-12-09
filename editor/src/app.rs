@@ -3,6 +3,7 @@
 use crate::agent::{reply_lines, reply_path, Agent};
 use crate::boxes::{self, Place};
 use crate::changes::changes;
+use crate::term::NoClear;
 use crate::doc::{Doc, Pos};
 use crate::highlight::Highlighter;
 use crate::layout::{cursor_xy, hit, line_rows, table_rows, Ctx, Row, DIM, NOTE_COLORS};
@@ -13,7 +14,7 @@ use ratatui::crossterm::event::{
 use ratatui::backend::Backend;
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::{Frame, Terminal};
@@ -91,6 +92,8 @@ pub struct App {
     /// assets/destinations.json)
     dests: serde_json::Value,
     find: Option<Find>,
+    /// Where the last frame put the cursor
+    cursor_at: Option<Position>,
     /// The last text found, for F3 / Shift+F3, and the draft's version its
     /// matches stay highlighted for
     last_search: String,
@@ -167,6 +170,7 @@ impl App {
             agent_seen: text.replace("\r\n", "\n"),
             dests: serde_json::Value::Null,
             find: None,
+            cursor_at: None,
             last_search: String::new(),
             find_shown: None,
             help: false,
@@ -598,6 +602,7 @@ impl App {
     // ── drawing ───────────────────────────────────────────────────────────
 
     fn draw(&mut self, f: &mut Frame) {
+        self.cursor_at = None;
         let area = f.area();
         self.width = (area.width as usize).saturating_sub(2).max(10);
         self.height = (area.height as usize).saturating_sub(2).max(1);
@@ -735,6 +740,7 @@ impl App {
             let lines: Vec<Line> =
                 lines.into_iter().map(|l| Line::from(Span::styled(l.to_string(), Style::default().fg(look.text)))).collect();
             let (x, y, _) = boxes::draw_at(f.buffer_mut(), content, Place::TopRight, &look, Some(&count), &lines, 30, Some(30));
+            self.cursor_at = Some(Position::new(x + col as u16, y + row as u16));
             f.set_cursor_position((x + col as u16, y + row as u16));
             return;
         }
@@ -745,6 +751,7 @@ impl App {
             let lines: Vec<Line> = lines.into_iter().map(|l| Line::from(Span::styled(l, text))).collect();
             let place = ask.place.as_ref().map(|(p, _)| p.trim_start_matches("lines ").trim_start_matches("line ").to_string());
             let (x, y, _) = boxes::draw(f.buffer_mut(), content, &profile, place.as_deref(), &lines, width);
+            self.cursor_at = Some(Position::new(x + col as u16, y + row as u16));
             f.set_cursor_position((x + col as u16, y + row as u16));
             return;
         }
@@ -766,6 +773,7 @@ impl App {
         let (ri, cx) = cursor_xy(&rows[c.line], c.col);
         if let Some(n) = self.offset_of(&rows, (c.line, ri)) {
             if n < self.height && cx <= self.width {
+                self.cursor_at = Some(Position::new(self.origin.0 + cx as u16, self.origin.1 + n as u16));
                 f.set_cursor_position((self.origin.0 + cx as u16, self.origin.1 + n as u16));
             }
         }
@@ -1222,7 +1230,7 @@ impl App {
         Some(w)
     }
 
-    pub fn run<B: Backend>(&mut self, term: &mut Terminal<B>) -> io::Result<()>
+    pub fn run<B: Backend>(&mut self, term: &mut Terminal<NoClear<B>>) -> io::Result<()>
     where
         io::Error: From<B::Error>,
     {
@@ -1250,7 +1258,8 @@ impl App {
                 // the terminal shows a frame whole, never half drawn: a
                 // resize clears the screen before drawing it again
                 let _ = execute!(io::stdout(), BeginSynchronizedUpdate);
-                term.draw(|f| self.draw(f))?;
+                let frame = term.draw(|f| self.draw(f))?.buffer.clone();
+                term.backend_mut().repaint_if_cleared(&frame, self.cursor_at)?;
                 let _ = execute!(io::stdout(), EndSynchronizedUpdate);
                 dirty = false;
             }

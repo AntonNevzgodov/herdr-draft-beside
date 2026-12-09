@@ -9,6 +9,7 @@ mod doc;
 mod highlight;
 mod layout;
 mod md;
+mod term;
 
 use ratatui::crossterm::cursor::SetCursorStyle;
 use ratatui::crossterm::event::{
@@ -37,7 +38,15 @@ fn main() -> io::Result<()> {
             app.set_agent(agent::Agent::new(pane, kind, root));
         }
     }
-    let mut terminal = ratatui::init();
+    // ratatui::init's setup, on a backend that never clears the screen
+    ratatui::crossterm::terminal::enable_raw_mode()?;
+    execute!(stdout(), ratatui::crossterm::terminal::EnterAlternateScreen)?;
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        ratatui::restore();
+        hook(info);
+    }));
+    let mut terminal = ratatui::Terminal::new(term::NoClear::new(ratatui::backend::CrosstermBackend::new(stdout())))?;
     // clicks, drags and the wheel; not every pointer move, which would wake
     // the editor for nothing
     let _ = stdout().write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
