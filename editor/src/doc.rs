@@ -307,6 +307,39 @@ impl Doc {
         Some((place, quote))
     }
 
+    /// Cmd+Backspace: everything before the cursor on its line
+    pub fn delete_to_line_start(&mut self) {
+        self.snapshot(EditKind::Other);
+        if self.delete_selection() {
+            return;
+        }
+        let Pos { line, col } = self.cursor;
+        if col > 0 {
+            self.remove(Pos::new(line, 0), Pos::new(line, col));
+        } else {
+            self.backspace();
+        }
+    }
+
+    /// Where text shows (ignoring case, ASCII letters), as ranges
+    pub fn find_all(&self, text: &str) -> Vec<(Pos, Pos)> {
+        let mut out = Vec::new();
+        if text.is_empty() {
+            return out;
+        }
+        let needle = text.to_ascii_lowercase();
+        for (l, line) in self.lines.iter().enumerate() {
+            let hay = line.to_ascii_lowercase();
+            let mut from = 0;
+            while let Some(i) = hay[from..].find(&needle) {
+                let a = from + i;
+                out.push((Pos::new(l, a), Pos::new(l, a + needle.len())));
+                from = a + needle.len().max(1);
+            }
+        }
+        out
+    }
+
     pub fn prev_boundary(&self, p: Pos) -> Pos {
         if p.col == 0 {
             return if p.line > 0 { Pos::new(p.line - 1, self.lines[p.line - 1].len()) } else { p };

@@ -45,11 +45,33 @@ pub fn wrap_words(s: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// Draws the box over area's bottom right with these lines (wrapped to fit),
-/// at least min_inner columns inside; returns where its text starts and its
-/// inner width
+/// Where a box sits over the draft
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    BottomRight,
+    TopRight,
+    Center,
+}
+
+/// Draws the box over the area with these lines (wrapped to fit), at least
+/// min_inner columns inside; returns where its text starts and its inner
+/// width
 pub fn draw(buf: &mut Buffer, area: Rect, p: &Profile, subtitle: Option<&str>, lines: &[Line], min_inner: usize) -> (u16, u16, usize) {
-    let max_inner = max_width(area) - 4;
+    draw_at(buf, area, Place::BottomRight, p, subtitle, lines, min_inner, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_at(
+    buf: &mut Buffer,
+    area: Rect,
+    place: Place,
+    p: &Profile,
+    subtitle: Option<&str>,
+    lines: &[Line],
+    min_inner: usize,
+    max_inner: Option<usize>,
+) -> (u16, u16, usize) {
+    let max_inner = max_inner.unwrap_or(max_width(area) - 4).min((area.width as usize).saturating_sub(6));
     let natural = lines.iter().map(|l| l.width()).max().unwrap_or(0);
     let inner = natural.clamp(min_inner.min(max_inner), max_inner);
     let mut rows: Vec<Line> = Vec::new();
@@ -64,12 +86,15 @@ pub fn draw(buf: &mut Buffer, area: Rect, p: &Profile, subtitle: Option<&str>, l
     }
     let w = (inner + 4) as u16;
     let h = (rows.len() + 2) as u16;
-    let rect = Rect {
-        x: area.x + area.width.saturating_sub(w + 1),
-        y: area.y + area.height.saturating_sub(h),
-        width: w.min(area.width),
-        height: h.min(area.height),
+    let (x, y) = match place {
+        Place::BottomRight => (area.x + area.width.saturating_sub(w + 1), area.y + area.height.saturating_sub(h)),
+        Place::TopRight => (area.x + area.width.saturating_sub(w + 1), area.y),
+        Place::Center => (
+            area.x + area.width.saturating_sub(w) / 2,
+            area.y + area.height.saturating_sub(h) / 2,
+        ),
     };
+    let rect = Rect { x, y, width: w.min(area.width), height: h.min(area.height) };
     Clear.render(rect, buf);
     let border = Style::default().fg(p.border);
     let mut title = vec![Span::styled(" ", border), Span::styled(p.name.clone(), border)];

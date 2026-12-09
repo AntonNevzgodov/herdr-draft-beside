@@ -1,7 +1,7 @@
 // The editor: the draft's rows on screen, the keys and the mouse, and the
 // file kept in step with the disk.
 use crate::agent::{reply_lines, reply_path, Agent};
-use crate::boxes;
+use crate::boxes::{self, Place};
 use crate::changes::changes;
 use crate::doc::{Doc, Pos};
 use crate::highlight::Highlighter;
@@ -71,6 +71,22 @@ pub struct App {
     /// The destinations' labels and colours (the skill's
     /// assets/destinations.json)
     dests: serde_json::Value,
+    find: Option<Find>,
+    /// The last text found, for F3 / Shift+F3, and the draft's version its
+    /// matches stay highlighted for
+    last_search: String,
+    find_shown: Option<u64>,
+    help: bool,
+}
+
+/// The find box: its text, and where things were when it opened, to go back
+/// to on Esc
+struct Find {
+    text: String,
+    cursor: usize,
+    origin: (Pos, Option<Pos>, (usize, usize)),
+    current: Option<(Pos, Pos)>,
+    count: (usize, usize),
 }
 
 struct Ask {
@@ -129,6 +145,10 @@ impl App {
             reply_mtime: None,
             agent_seen: text.replace("\r\n", "\n"),
             dests: serde_json::Value::Null,
+            find: None,
+            last_search: String::new(),
+            find_shown: None,
+            help: false,
         }
     }
 
@@ -300,6 +320,117 @@ impl App {
         }
     }
 
+    // ── find ──────────────────────────────────────────────────────────────
+
+    fn open_find(&mut self) {
+        let origin = (self.doc.cursor, self.doc.anchor, self.top);
+        let text = self.last_search.clone();
+        let cursor = text.len();
+        self.find = Some(Find { text, cursor, origin, current: None, count: (0, 0) });
+        self.update_find(None);
+    }
+
+    /// The match to show: the first from where find started, or the next or
+    /// previous one from the current, wrapping around the draft
+    fn update_find(&mut self, step: Option<bool>) {
+        let Some(f) = self.find.as_mut() else { return };
+        let matches = self.doc.find_all(&f.text);
+        if matches.is_empty() {
+            f.current = None;
+            f.count = (0, 0);
+            return;
+        }
+        let i = match (step, f.current) {
+            (Some(true), Some(cur)) => matches.iter().position(|m| m.0 > cur.0).unwrap_or(0),
+            (Some(false), Some(cur)) => matches.iter().rposition(|m| m.0 < cur.0).unwrap_or(matches.len() - 1),
+            _ => matches.iter().position(|m| m.0 >= f.origin.0).unwrap_or(0),
+        };
+        f.current = Some(matches[i]);
+        f.count = (i + 1, matches.len());
+        self.doc.anchor = None;
+        self.doc.cursor = matches[i].0;
+        self.follow = true;
+    }
+
+    fn find_key(&mut self, k: KeyEvent) {
+        let Some(f) = self.find.as_mut() else { return };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        match k.code {
+            KeyCode::Esc => {
+                let (cursor, anchor, top) = f.origin;
+                self.find = None;
+                self.find_shown = None;
+                self.doc.cursor = cursor;
+                self.doc.anchor = anchor;
+                self.top = top;
+            }
+            KeyCode::Char('c') if ctrl => {
+                self.find = None;
+                self.find_key(KeyEvent::from(KeyCode::Esc));
+            }
+            KeyCode::Enter if shift => self.update_find(Some(false)),
+            KeyCode::Enter => {
+                let f = self.find.take().unwrap();
+                self.last_search = f.text;
+                if let Some((a, b)) = f.current {
+                    self.doc.anchor = Some(a);
+                    self.doc.cursor = b;
+                    self.find_shown = Some(self.doc.version);
+                }
+            }
+            KeyCode::Down | KeyCode::F(3) if !shift => self.update_find(Some(true)),
+            KeyCode::Up | KeyCode::F(3) => self.update_find(Some(false)),
+            KeyCode::Backspace if f.cursor > 0 => {
+                let prev = f.text[..f.cursor].char_indices().last().map(|(i, _)| i).unwrap_or(0);
+                f.text.replace_range(prev..f.cursor, "");
+                f.cursor = prev;
+                self.update_find(None);
+            }
+            KeyCode::Left if f.cursor > 0 => {
+                f.cursor = f.text[..f.cursor].char_indices().last().map(|(i, _)| i).unwrap_or(0);
+            }
+            KeyCode::Right if f.cursor < f.text.len() => {
+                f.cursor += f.text[f.cursor..].chars().next().map(char::len_utf8).unwrap_or(0);
+            }
+            KeyCode::Char(c) if !ctrl && !k.modifiers.contains(KeyModifiers::SUPER) => {
+                f.text.insert(f.cursor, c);
+                f.cursor += c.len_utf8();
+                self.update_find(None);
+            }
+            _ => {}
+        }
+    }
+
+    /// F3 / Shift+F3 with the find box closed: the next or previous match of
+    /// the last text found, selected
+    fn find_again(&mut self, forward: bool) {
+        let matches = self.doc.find_all(&self.last_search);
+        let c = self.doc.selection().map(|s| s.0).unwrap_or(self.doc.cursor);
+        let m = if forward {
+            matches.iter().find(|m| m.0 > c).or(matches.first())
+        } else {
+            matches.iter().rev().find(|m| m.0 < c).or(matches.last())
+        };
+        if let Some(&(a, b)) = m {
+            self.doc.anchor = Some(a);
+            self.doc.cursor = b;
+            self.find_shown = Some(self.doc.version);
+            self.follow = true;
+        }
+    }
+
+    /// The matches to highlight, and the current one
+    fn find_marks(&self) -> (Vec<(Pos, Pos)>, Option<(Pos, Pos)>) {
+        if let Some(f) = &self.find {
+            return (self.doc.find_all(&f.text), f.current);
+        }
+        if self.find_shown == Some(self.doc.version) {
+            return (self.doc.find_all(&self.last_search), None);
+        }
+        (Vec::new(), None)
+    }
+
     fn refresh(&mut self) {
         if self.an_version != self.doc.version {
             self.an = analyze_as(&self.doc.lines, self.dialect());
@@ -448,6 +579,7 @@ impl App {
             self.follow = false;
         }
         let sel = self.doc.selection();
+        let (found, current) = self.find_marks();
         let buf = f.buffer_mut();
 
         // header
@@ -484,9 +616,15 @@ impl App {
                     break;
                 }
                 let mut style = a.style;
-                if let (Some((s, e)), Some(src)) = (sel, a.src) {
+                if let Some(src) = a.src {
                     let p = Pos::new(l, src);
-                    if p >= s && p < e {
+                    let within = |(s, e): (Pos, Pos)| p >= s && p < e;
+                    if current.is_some_and(within) {
+                        style = style.bg(Color::Rgb(0xe5, 0xc0, 0x7b)).fg(Color::Rgb(0x1c, 0x1c, 0x1c));
+                    } else if found.iter().any(|m| within(*m)) {
+                        style = style.bg(Color::Rgb(0x4b, 0x46, 0x2a));
+                    }
+                    if sel.is_some_and(within) {
                         style = style.bg(SELECTION);
                     }
                 }
@@ -510,7 +648,7 @@ impl App {
                 left = format!("─ {t} ");
             }
         }
-        let keys = " Ctrl+Enter ask · Ctrl+R reply · Ctrl+T text ─";
+        let keys = " Ctrl+Shift+? keybinds ─";
         let fill = (area.width as usize).saturating_sub(left.chars().count() + keys.chars().count());
         let line = format!("{left}{}{keys}", "─".repeat(fill));
         buf.set_stringn(area.x, fy, &line, area.width as usize, head);
@@ -529,6 +667,29 @@ impl App {
             working: "Working".into(),
         });
         let text = Style::default().fg(profile.text);
+        if self.help {
+            let keys = help_lines(&profile.name);
+            let w = keys.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0) + 2;
+            let lines: Vec<Line> = keys
+                .iter()
+                .map(|(k, d)| {
+                    Line::from(vec![
+                        Span::styled(format!("{k:<w$}"), Style::default().fg(profile.border)),
+                        Span::styled(d.clone(), text),
+                    ])
+                })
+                .collect();
+            boxes::draw_at(f.buffer_mut(), content, Place::Center, &profile, Some("keybinds"), &lines, 30, Some(72));
+            return;
+        }
+        if let Some(fd) = &self.find {
+            let (lines, (row, col)) = boxes::input_lines(&fd.text, fd.cursor, 30);
+            let lines: Vec<Line> = lines.into_iter().map(|l| Line::from(Span::styled(l, text))).collect();
+            let sub = format!("find {}/{}", fd.count.0, fd.count.1);
+            let (x, y, _) = boxes::draw_at(f.buffer_mut(), content, Place::TopRight, &profile, Some(&sub), &lines, 30, Some(30));
+            f.set_cursor_position((x + col as u16, y + row as u16));
+            return;
+        }
         if let Some(ask) = &self.ask {
             let inner = boxes::max_width(content) - 4;
             let width = inner.min(44.max(ask.text.chars().count() + 4));
@@ -653,10 +814,19 @@ impl App {
         let shift = m.contains(KeyModifiers::SHIFT);
         let alt = m.contains(KeyModifiers::ALT);
         let keep_goal = matches!(k.code, KeyCode::Up | KeyCode::Down);
+        if self.help {
+            self.help = false;
+            return;
+        }
         if self.ask.is_some() {
             self.ask_key(k);
             return;
         }
+        if self.find.is_some() {
+            self.find_key(k);
+            return;
+        }
+        let sup = m.contains(KeyModifiers::SUPER);
         // a reply shown until the next key goes with it; the key still acts
         if matches!(self.popup, Some((_, None))) {
             self.popup = None;
@@ -681,6 +851,18 @@ impl App {
                 self.ask = Some(Ask { text: String::new(), cursor: 0, place });
             }
             KeyCode::Char('r') if ctrl => self.show_reply(None),
+            KeyCode::Char('f') if cmd => self.open_find(),
+            KeyCode::F(3) => self.find_again(!shift),
+            KeyCode::Char('?') if ctrl => self.help = true,
+            KeyCode::Char('/') if ctrl && shift => self.help = true,
+            KeyCode::Left if sup => self.move_to(Pos::new(c.line, 0), shift),
+            KeyCode::Right if sup => self.move_to(Pos::new(c.line, self.doc.lines[c.line].len()), shift),
+            KeyCode::Up if sup => self.move_to(Pos::new(0, 0), shift),
+            KeyCode::Down if sup => {
+                let l = self.doc.lines.len() - 1;
+                self.move_to(Pos::new(l, self.doc.lines[l].len()), shift);
+            }
+            KeyCode::Backspace if sup => self.doc.delete_to_line_start(),
             KeyCode::Char('z') | KeyCode::Char('Z') if cmd && shift => self.doc.redo(),
             KeyCode::Char('z') if cmd => self.doc.undo(),
             KeyCode::Char('y') if ctrl => self.doc.redo(),
@@ -781,11 +963,16 @@ impl App {
         let rows = self.rows();
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                // a click anywhere cancels the request being typed
+                // a click anywhere cancels the request being typed, and ends
+                // finding where it is
                 if self.ask.is_some() {
                     self.finish_ask(false);
                     return;
                 }
+                if let Some(f) = self.find.take() {
+                    self.last_search = f.text;
+                }
+                self.help = false;
                 self.popup = None;
                 let Some(p) = self.pos_at(&rows, m.column, m.row) else { return };
                 let p = self.doc.clamp(p);
@@ -912,27 +1099,75 @@ impl App {
         }
     }
 
+    /// What the screen shows besides the text, to redraw only when it
+    /// changes: a redraw moves the cursor, which restarts its blink
+    fn shown_state(&self) -> (u64, u64, bool, bool, String, bool) {
+        let agent = self.agent.as_ref().map(|a| format!("{}{}", a.kind, a.status)).unwrap_or_default();
+        let working = self.agent.as_ref().is_some_and(|a| a.working());
+        (self.doc.version, self.synced, self.popup.is_some(), self.toast.is_some(), agent, working)
+    }
+
+    /// Something on screen counts time: the working line's seconds, a
+    /// notice or reply about to close
+    fn timed(&self) -> bool {
+        self.popup.is_some()
+            || self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(5))
+            || self.agent.as_ref().is_some_and(|a| a.working())
+    }
+
     pub fn run<B: Backend>(&mut self, term: &mut Terminal<B>) -> io::Result<()>
     where
         io::Error: From<B::Error>,
     {
+        let mut dirty = true;
+        let mut drawn = Instant::now();
         while !self.quit {
-            term.draw(|f| self.draw(f))?;
+            if dirty || (self.timed() && drawn.elapsed() >= Duration::from_secs(1)) {
+                term.draw(|f| self.draw(f))?;
+                dirty = false;
+                drawn = Instant::now();
+            }
             if event::poll(Duration::from_millis(100))? {
                 loop {
                     let ev = event::read()?;
+                    // the pointer moving changes nothing on screen
+                    let moved = matches!(&ev, Event::Mouse(m) if m.kind == MouseEventKind::Moved);
                     self.handle(ev);
+                    dirty |= !moved;
                     if self.quit || !event::poll(Duration::ZERO)? {
                         break;
                     }
                 }
                 self.apply_scroll();
             }
+            let before = self.shown_state();
             self.tick();
+            dirty |= self.shown_state() != before;
         }
         self.save_now();
         Ok(())
     }
+}
+
+/// The keybinds popup's rows
+fn help_lines(agent: &str) -> Vec<(String, String)> {
+    [
+        ("Ctrl+Enter", format!("ask {agent} about the selection, or a note on the draft")),
+        ("Ctrl+Shift+Enter", format!("a ⟦note⟧ to {agent}, around the selection")),
+        ("Cmd+S", format!("save and tell {agent}")),
+        ("Ctrl+R", format!("{agent}'s last reply")),
+        ("Ctrl+T", "rich / text".to_string()),
+        ("Ctrl+F", "find; F3 / Shift+F3 the next and previous".to_string()),
+        ("Cmd+Z / Cmd+Shift+Z", format!("undo / redo, {agent}'s edits too")),
+        ("Cmd+C / X / V", "copy / cut / paste".to_string()),
+        ("Option+← →", "a word left / right (Shift: select)".to_string()),
+        ("Cmd+← → ↑ ↓", "line start / end, draft start / end".to_string()),
+        ("Option / Cmd+Backspace", "delete a word / to the line start".to_string()),
+        ("Ctrl+Q", "quit".to_string()),
+    ]
+    .into_iter()
+    .map(|(k, d)| (k.to_string(), d))
+    .collect()
 }
 
 /// What the agent gets for a request: an ask about a passage, by its place
@@ -1181,6 +1416,56 @@ mod tests {
             assert_eq!(!app.an.lines[1].is_hidden(0), raw_stars, "{name}");
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    fn press(h: &mut Harness, code: KeyCode, modifiers: KeyModifiers) {
+        h.app.handle(Event::Key(KeyEvent { code, modifiers, kind: KeyEventKind::Press, state: KeyEventState::NONE }));
+        h.frame();
+    }
+
+    #[test]
+    fn find_steps_through_matches_selects_one_and_esc_goes_back() {
+        let mut h = Harness::new("alpha beta\nBeta gamma\nbeta", 60, 10);
+        h.app.doc.cursor = Pos::new(0, 2);
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        h.typ("beta");
+        assert!(h.frame()[1].contains("find 1/3"), "{}", h.frame()[1]);
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 6), "the first match from where find started");
+        press(&mut h, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.cursor, Pos::new(1, 0), "ignoring case");
+        press(&mut h, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.selection(), Some((Pos::new(1, 0), Pos::new(1, 4))));
+        press(&mut h, KeyCode::F(3), KeyModifiers::NONE);
+        assert_eq!(h.app.doc.selection(), Some((Pos::new(2, 0), Pos::new(2, 4))), "F3: the next");
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::SUPER);
+        press(&mut h, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.selection(), Some((Pos::new(2, 0), Pos::new(2, 4))), "Esc: back as it was");
+    }
+
+    #[test]
+    fn cmd_arrows_go_to_line_and_draft_ends_and_cmd_backspace_deletes_to_line_start() {
+        let mut h = Harness::new("one two\nthree", 40, 8);
+        h.app.doc.cursor = Pos::new(0, 4);
+        press(&mut h, KeyCode::Right, KeyModifiers::SUPER);
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 7));
+        press(&mut h, KeyCode::Left, KeyModifiers::SUPER | KeyModifiers::SHIFT);
+        assert_eq!(h.app.doc.selection(), Some((Pos::new(0, 0), Pos::new(0, 7))));
+        press(&mut h, KeyCode::Down, KeyModifiers::SUPER);
+        assert_eq!(h.app.doc.cursor, Pos::new(1, 5));
+        press(&mut h, KeyCode::Left, KeyModifiers::ALT);
+        press(&mut h, KeyCode::Right, KeyModifiers::NONE);
+        press(&mut h, KeyCode::Backspace, KeyModifiers::SUPER);
+        assert_eq!(h.app.doc.lines[1], "hree");
+    }
+
+    #[test]
+    fn ctrl_shift_question_shows_the_keybinds_until_a_key() {
+        let mut h = Harness::new("x", 90, 24);
+        press(&mut h, KeyCode::Char('?'), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+        assert!(h.frame().join("\n").contains("ask Agent about the selection"));
+        press(&mut h, KeyCode::Char('a'), KeyModifiers::NONE);
+        assert!(!h.frame().join("\n").contains("keybinds ·"), "closed");
+        assert_eq!(h.app.doc.lines[0], "x", "the closing key does nothing else");
     }
 
     #[test]
