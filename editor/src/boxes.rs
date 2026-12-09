@@ -15,36 +15,6 @@ pub fn max_width(area: Rect) -> usize {
     (area.width as usize).saturating_sub(6).clamp(16, 64)
 }
 
-/// Words wrapped into lines of at most width columns, a long word broken
-pub fn wrap_words(s: &str, width: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for word in s.split_word_bounds() {
-        let w = word.width();
-        if cur.width() + w > width && !cur.trim().is_empty() {
-            out.push(cur.trim_end().to_string());
-            cur.clear();
-            if word.trim().is_empty() {
-                continue;
-            }
-        }
-        if w > width {
-            for g in word.graphemes(true) {
-                if cur.width() + g.width() > width {
-                    out.push(std::mem::take(&mut cur));
-                }
-                cur.push_str(g);
-            }
-        } else {
-            cur.push_str(word);
-        }
-    }
-    if !cur.trim().is_empty() || out.is_empty() {
-        out.push(cur.trim_end().to_string());
-    }
-    out
-}
-
 /// Where a box sits over the draft
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -78,11 +48,9 @@ pub fn draw_at(
     for l in lines {
         if l.width() <= inner {
             rows.push(l.clone());
-            continue;
+        } else {
+            rows.extend(wrap_line(l, inner));
         }
-        let style = l.spans.first().map(|s| s.style).unwrap_or_default();
-        let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
-        rows.extend(wrap_words(&text, inner).into_iter().map(|t| Line::from(Span::styled(t, style))));
     }
     let w = (inner + 4) as u16;
     let h = (rows.len() + 2) as u16;
@@ -111,6 +79,54 @@ pub fn draw_at(
         buf.set_line(rect.x + 2, y, row, inner as u16);
     }
     (rect.x + 2, rect.y + 1, inner)
+}
+
+/// A styled line word-wrapped, each word keeping its style. A line of
+/// several pieces (a key and what it does) hangs its later rows under the
+/// second piece.
+pub fn wrap_line(line: &Line, width: usize) -> Vec<Line<'static>> {
+    let hang = if line.spans.len() > 1 { line.spans[0].width().min(width / 2) } else { 0 };
+    // words with their spaces, as (text, style) pieces
+    let mut words: Vec<Vec<(String, Style)>> = Vec::new();
+    let mut space_next = true;
+    for span in &line.spans {
+        for part in span.content.split_word_bounds() {
+            let is_space = part.trim().is_empty();
+            if words.is_empty() || (space_next && !is_space) {
+                words.push(Vec::new());
+            }
+            words.last_mut().unwrap().push((part.to_string(), span.style));
+            space_next = is_space;
+        }
+    }
+    let mut out: Vec<Vec<(String, Style)>> = vec![Vec::new()];
+    let mut w = 0;
+    for word in words {
+        let ww: usize = word.iter().map(|(t, _)| t.trim_end().width()).sum();
+        if w + ww > width && w > hang {
+            out.push(vec![(" ".repeat(hang), Style::default())]);
+            w = hang;
+        }
+        for (t, st) in word {
+            w += t.width();
+            out.last_mut().unwrap().push((t, st));
+        }
+    }
+    out.into_iter()
+        .map(|pieces| {
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            for (t, st) in pieces {
+                match spans.last_mut() {
+                    Some(last) if last.style == st => last.content = format!("{}{t}", last.content).into(),
+                    _ => spans.push(Span::styled(t, st)),
+                }
+            }
+            if let Some(last) = spans.last_mut() {
+                last.content = last.content.trim_end().to_string().into();
+            }
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// The request input's lines: "› " and the text, broken at the box's width,
@@ -149,9 +165,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn words_wrap_to_the_width_and_long_ones_break() {
-        assert_eq!(wrap_words("one two three", 7), vec!["one two", "three"]);
-        assert_eq!(wrap_words("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
+    fn a_wrapped_key_line_keeps_its_colours_and_hangs_under_the_description() {
+        let key = Style::default().fg(ratatui::style::Color::Red);
+        let desc = Style::default().fg(ratatui::style::Color::Blue);
+        let line = Line::from(vec![Span::styled("Ctrl+F  ", key), Span::styled("find the next one here", desc)]);
+        let rows = wrap_line(&line, 21);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].to_string(), "Ctrl+F  find the next");
+        assert_eq!(rows[1].to_string(), "        one here");
+        assert!(rows[1].spans.iter().filter(|s| !s.content.trim().is_empty()).all(|s| s.style == desc));
     }
 
     #[test]
