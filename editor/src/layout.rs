@@ -34,11 +34,14 @@ pub struct Atom {
     pub w: usize,
     pub style: Style,
     pub src: Option<usize>,
+    /// For decoration, where a click on it puts the cursor (a table cell's
+    /// padding: its text's end or start)
+    pub target: Option<usize>,
 }
 
 impl Atom {
     fn deco(sym: &str, style: Style) -> Self {
-        Atom { sym: sym.to_string(), w: sym.width(), style, src: None }
+        Atom { sym: sym.to_string(), w: sym.width(), style, src: None, target: None }
     }
 }
 
@@ -124,7 +127,7 @@ fn inline(text: &str, range: Range<usize>, info: &LineInfo, raw: bool, base: Sty
             style = style.fg(DIM).remove_modifier(Modifier::UNDERLINED);
         }
         let (sym, w) = if g == "\t" { ("    ".to_string(), 4) } else { (g.to_string(), g.width()) };
-        out.push(Atom { sym, w, style, src: Some(off) });
+        out.push(Atom { sym, w, style, src: Some(off), target: None });
     }
     out
 }
@@ -250,13 +253,13 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
 
     match &info.kind {
         Kind::Rule => {
-            let mut atoms = vec![Atom { sym: "─".into(), w: 1, style: Style::default().fg(RULE), src: Some(0) }];
+            let mut atoms = vec![Atom { sym: "─".into(), w: 1, style: Style::default().fg(RULE), src: Some(0), target: None }];
             atoms.extend((1..width).map(|_| Atom::deco("─", Style::default().fg(RULE))));
             vec![Row { atoms, start: 0, end: len, fill: None }]
         }
         Kind::Fence(lang) => {
             let style = Style::default().fg(DIM);
-            let mut atoms = vec![Atom { sym: "─".into(), w: 1, style, src: Some(0) }];
+            let mut atoms = vec![Atom { sym: "─".into(), w: 1, style, src: Some(0), target: None }];
             let label = if lang.is_empty() { String::new() } else { format!("─ {lang} ") };
             for g in label.graphemes(true) {
                 atoms.push(Atom::deco(g, style));
@@ -383,6 +386,21 @@ pub fn table_rows(ctx: &Ctx, t: &Table, skip: Option<usize>) -> HashMap<usize, V
             (*line, atoms)
         })
         .collect();
+    // where each cell's text starts and ends, for a click on its padding
+    let spans: Vec<Vec<(usize, usize)>> = t
+        .rows
+        .iter()
+        .map(|(line, ranges)| {
+            ranges
+                .iter()
+                .map(|r| {
+                    let s = &ctx.lines[*line][r.clone()];
+                    let a = r.start + (s.len() - s.trim_start().len());
+                    (a, (r.end - (s.len() - s.trim_end().len())).max(a))
+                })
+                .collect()
+        })
+        .collect();
 
     // Column widths: each column's widest cell, shrunk to fit the window
     let mut desired = vec![3usize; cols];
@@ -422,11 +440,20 @@ pub fn table_rows(ctx: &Ctx, t: &Table, skip: Option<usize>) -> HashMap<usize, V
         for f in 0..height {
             let mut atoms = vec![Atom::deco("│", border)];
             for (c, w) in widths.iter().enumerate() {
-                atoms.push(Atom::deco(" ", Style::default()));
                 let frag = wrapped[c].get(f).map(|r| r.atoms.clone()).unwrap_or_default();
                 let fw = wsum(&frag);
+                // a click on the padding: before the text, its start; after
+                // it (or on a row the cell has no text on), its end
+                let cell = spans[ri].get(c).copied();
+                let first = frag.iter().find_map(|a| a.src).or(cell.map(|c| c.1));
+                let last = frag.iter().rev().find(|a| a.src.is_some()).map(|a| a.src.unwrap() + a.sym.len());
+                let mut pad = Atom::deco(" ", Style::default());
+                pad.target = first;
+                atoms.push(pad);
                 atoms.extend(frag);
-                atoms.push(Atom::deco(&" ".repeat(w.saturating_sub(fw + 1)), Style::default()));
+                let mut pad = Atom::deco(&" ".repeat(w.saturating_sub(fw + 1)), Style::default());
+                pad.target = last.or(cell.map(|c| c.1));
+                atoms.push(pad);
                 atoms.push(Atom::deco("│", border));
             }
             rows.push(Row { atoms, start: 0, end: len, fill: None });
@@ -519,9 +546,10 @@ pub fn hit(rows: &[Row], ri: usize, x: usize, len: usize) -> usize {
     let mut acc = 0;
     for (ai, a) in row.atoms.iter().enumerate() {
         if x < acc + a.w {
-            return match a.src {
-                Some(s) => s,
-                None => row.atoms[ai..].iter().find_map(|a| a.src).unwrap_or(row.start),
+            return match (a.src, a.target) {
+                (Some(s), _) => s,
+                (None, Some(t)) => t,
+                (None, None) => row.atoms[ai..].iter().find_map(|a| a.src).unwrap_or(row.start),
             };
         }
         acc += a.w;
@@ -601,5 +629,11 @@ mod tests {
         let (ri, row) = body.iter().enumerate().find(|(_, r)| text(r).contains("every")).expect("a row with 'every'");
         let x = text(row).find("every").map(|b| text(row)[..b].chars().count()).unwrap();
         assert_eq!(hit(body, ri, x, lines[2].len()), lines[2].find("every").unwrap());
+        // the padding after "Gateway" and on the rows the cell has no text on
+        let end = lines[2].find("Gateway").unwrap() + "Gateway".len();
+        // "│ Gateway │ …": the padding after it is at x 9
+        assert_eq!(hit(body, 0, 9, lines[2].len()), end, "after the text: its end");
+        assert_eq!(hit(body, 1, 5, lines[2].len()), end, "a blank row of the cell: its text's end");
+        assert_eq!(hit(body, 0, 1, lines[2].len()), lines[2].find("Gateway").unwrap(), "before the text: its start");
     }
 }
