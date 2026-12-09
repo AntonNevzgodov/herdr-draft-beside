@@ -1175,6 +1175,7 @@ impl App {
             self.doc.anchor = None;
         }
         self.doc.cursor = self.doc.clamp(p);
+        self.doc.keep_notes_whole();
         self.follow = true;
     }
 
@@ -1491,6 +1492,7 @@ impl App {
                     3 => {
                         self.doc.anchor = Some(Pos::new(p.line, 0));
                         self.doc.cursor = Pos::new(p.line, self.doc.lines[p.line].len());
+                        self.doc.keep_notes_whole();
                     }
                     _ => {
                         self.doc.anchor = Some(p);
@@ -1502,6 +1504,7 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) => {
                 if let Some(p) = self.pos_at(&rows, m.column, m.row) {
                     self.doc.cursor = self.doc.clamp(p);
+                    self.doc.keep_notes_whole();
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
@@ -2340,6 +2343,23 @@ mod tests {
                 assert!(k.is_some_and(|k| k <= 4), "gesture {b} straight after {a} stuck: {k:?}");
             }
         }
+    }
+
+    #[test]
+    fn shift_arrows_and_drags_take_notes_whole() {
+        let mut h = Harness::new("ab ⟦xy⟧ cd", 40, 6);
+        h.app.doc.cursor = Pos::new(0, 2);
+        for _ in 0..2 {
+            press(&mut h, KeyCode::Right, KeyModifiers::SHIFT);
+        }
+        let after = "ab ⟦xy⟧".len();
+        assert_eq!(h.app.doc.selection(), Some((Pos::new(0, 2), Pos::new(0, after))), "Shift+→ into the note: the whole note");
+        h.app.doc.anchor = None;
+        h.app.doc.cursor = Pos::new(0, "ab ⟦x".len());
+        press(&mut h, KeyCode::Right, KeyModifiers::SHIFT | KeyModifiers::ALT);
+        press(&mut h, KeyCode::Right, KeyModifiers::SHIFT);
+        let (_, end) = h.app.doc.selection().unwrap();
+        assert_eq!(end, Pos::new(0, "ab ⟦xy".len()), "from inside, it stops at the ⟧");
     }
 
     #[test]

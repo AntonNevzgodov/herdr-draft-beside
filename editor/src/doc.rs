@@ -172,6 +172,24 @@ impl Doc {
         pairs
     }
 
+    /// A selection never holds part of a note: started outside one, its
+    /// moving end goes past a note it reaches into (after the ⟧ going on,
+    /// before the ⟦ going back); started inside one, it stays within that
+    /// note's text
+    pub fn keep_notes_whole(&mut self) {
+        let Some(anchor) = self.anchor else { return };
+        let bracket = '⟦'.len_utf8();
+        // inside: from just after the ⟦ to just before the ⟧
+        let inside = |p: Pos, (o, c): (Pos, Pos)| p >= Pos::new(o.line, o.col + bracket) && p <= c;
+        let pairs = self.note_pairs();
+        if let Some(&(o, c)) = pairs.iter().find(|n| inside(anchor, **n)) {
+            let start = Pos::new(o.line, o.col + bracket);
+            self.cursor = self.cursor.clamp(start, c);
+        } else if let Some(&(o, c)) = pairs.iter().find(|n| inside(self.cursor, **n)) {
+            self.cursor = if self.cursor >= anchor { Pos::new(c.line, c.col + bracket) } else { o };
+        }
+    }
+
     /// Removes a..b, and with it the other bracket of any note that would
     /// lose just one, so a note never keeps half its brackets
     fn remove(&mut self, a: Pos, b: Pos) {
@@ -594,6 +612,38 @@ mod tests {
         d.cursor = Pos::new(0, "a ⟦whole⟧".len());
         d.backspace();
         assert_eq!(d.lines[0], "a  b", "a whole note goes as it is");
+    }
+
+    #[test]
+    fn a_selection_takes_a_note_whole_from_outside_and_stays_in_it_from_inside() {
+        let line = "ab ⟦note text⟧ cd";
+        let open = line.find('⟦').unwrap();
+        let close = line.find('⟧').unwrap();
+        let after = close + '⟧'.len_utf8();
+        let mut d = doc(line, 0, 0);
+        // from outside, forward into the note: past its ⟧
+        d.anchor = Some(Pos::new(0, 1));
+        d.cursor = Pos::new(0, open + 5);
+        d.keep_notes_whole();
+        assert_eq!(d.cursor, Pos::new(0, after));
+        // from outside, back into it: before its ⟦
+        d.anchor = Some(Pos::new(0, line.len()));
+        d.cursor = Pos::new(0, close);
+        d.keep_notes_whole();
+        assert_eq!(d.cursor, Pos::new(0, open));
+        // from inside: kept within its text both ways
+        d.anchor = Some(Pos::new(0, open + 5));
+        d.cursor = Pos::new(0, line.len());
+        d.keep_notes_whole();
+        assert_eq!(d.cursor, Pos::new(0, close));
+        d.cursor = Pos::new(0, 0);
+        d.keep_notes_whole();
+        assert_eq!(d.cursor, Pos::new(0, open + '⟦'.len_utf8()));
+        // a selection around a whole note is left as it is
+        d.anchor = Some(Pos::new(0, 0));
+        d.cursor = Pos::new(0, line.len());
+        d.keep_notes_whole();
+        assert_eq!(d.cursor, Pos::new(0, line.len()));
     }
 
     #[test]
