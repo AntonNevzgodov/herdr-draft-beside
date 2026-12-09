@@ -59,9 +59,38 @@ local function label_width(ctx)
   return math.max(drawn, #vim.trim(ctx.value) + 1)
 end
 
+-- Neovim repaints only the rows it believes changed, and when concealed
+-- lines and the virtual lines over them move, as a scroll or a render does,
+-- it misses some and leaves rows of the earlier view on screen. The draft's
+-- window is repainted whole after either.
+local function repaint(win)
+  vim.schedule(function()
+    if M.on and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == d.buf then
+      vim.api.nvim__redraw({ win = win, valid = false })
+    end
+  end)
+end
+
+vim.api.nvim_create_autocmd('WinScrolled', {
+  group = vim.api.nvim_create_augroup('draft_beside.rich.repaint', {}),
+  callback = function()
+    for id in pairs(vim.v.event) do
+      local win = tonumber(id)
+      if win then
+        repaint(win)
+      end
+    end
+  end,
+})
+
 local CONFIG = {
   -- Rendering only where M.set turns it on
   enabled = false,
+  on = {
+    render = function(ctx)
+      repaint(ctx.win)
+    end,
+  },
   -- Every mode: the modeless editor types in Insert mode
   render_modes = true,
   file_types = { 'markdown' },
