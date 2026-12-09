@@ -1,5 +1,7 @@
 // The editor: the draft's rows on screen, the keys and the mouse, and the
 // file kept in step with the disk.
+use crate::agent::{reply_lines, reply_path, Agent};
+use crate::boxes;
 use crate::doc::{Doc, Pos};
 use crate::highlight::Highlighter;
 use crate::layout::{cursor_xy, hit, line_rows, table_rows, Ctx, Row, DIM};
@@ -8,7 +10,9 @@ use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::backend::Backend;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::{Frame, Terminal};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,7 +21,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const SELECTION: Color = Color::Rgb(0x3b, 0x4b, 0x6b);
 const SCROLL_STEP: usize = 1;
@@ -54,6 +58,25 @@ pub struct App {
     /// Wheel steps read but not yet applied, down positive
     pending_scroll: isize,
     highlighter: Highlighter,
+    agent: Option<Agent>,
+    /// The agent's box with a reply or a notice: until when (None: until
+    /// the next key)
+    popup: Option<(Vec<String>, Option<Instant>)>,
+    /// The request being typed in the agent's box
+    ask: Option<Ask>,
+    reply_mtime: Option<SystemTime>,
+}
+
+struct Ask {
+    text: String,
+    cursor: usize,
+    /// The selection's place and quote, for an ask about it; none for a
+    /// note on the whole draft
+    place: Option<(String, String)>,
+}
+
+fn mtime(p: &std::path::Path) -> Option<SystemTime> {
+    fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,7 +125,103 @@ impl App {
             layout: RefCell::new(None),
             pending_scroll: 0,
             highlighter: Highlighter::default(),
+            agent: None,
+            popup: None,
+            ask: None,
+            reply_mtime: None,
         }
+    }
+
+    /// Links the draft to the agent's pane
+    pub fn set_agent(&mut self, agent: Agent) {
+        agent.watch();
+        self.reply_mtime = mtime(&reply_path(&self.path));
+        self.agent = Some(agent);
+    }
+
+    fn name(&self) -> String {
+        self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("draft").to_string()
+    }
+
+    fn agent_name(&self) -> String {
+        self.agent.as_ref().map(|a| a.profile.name.clone()).unwrap_or_else(|| "Agent".into())
+    }
+
+    fn notice(&mut self, text: &str, secs: u64) {
+        self.popup = Some((vec![text.to_string()], Some(Instant::now() + Duration::from_secs(secs))));
+    }
+
+    /// The agent's last reply, for a while or until the next key
+    fn show_reply(&mut self, secs: Option<u64>) {
+        let lines = reply_lines(&self.path);
+        if lines.is_empty() {
+            let text = format!("No reply from {} yet", self.agent_name());
+            self.notice(&text, 3);
+            return;
+        }
+        self.popup = Some((lines, secs.map(|s| Instant::now() + Duration::from_secs(s))));
+    }
+
+    fn send(&mut self, msg: String) {
+        match self.agent.as_mut() {
+            Some(a) => a.send(msg),
+            None => self.notice("Not linked to an agent pane", 4),
+        }
+    }
+
+    /// Keys while the request input is open
+    fn ask_key(&mut self, k: KeyEvent) {
+        let Some(ask) = self.ask.as_mut() else { return };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        match k.code {
+            KeyCode::Enter => self.finish_ask(true),
+            KeyCode::Esc => self.finish_ask(false),
+            KeyCode::Char('c') if ctrl => self.finish_ask(false),
+            KeyCode::Backspace if (ctrl || alt) && ask.cursor > 0 => {
+                let before = &ask.text[..ask.cursor];
+                let trimmed = before.trim_end();
+                let start = trimmed.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
+                ask.text.replace_range(start..ask.cursor, "");
+                ask.cursor = start;
+            }
+            KeyCode::Backspace if ask.cursor > 0 => {
+                let prev = ask.text[..ask.cursor].char_indices().last().map(|(i, _)| i).unwrap_or(0);
+                ask.text.replace_range(prev..ask.cursor, "");
+                ask.cursor = prev;
+            }
+            KeyCode::Delete if ask.cursor < ask.text.len() => {
+                let n = ask.text[ask.cursor..].chars().next().map(char::len_utf8).unwrap_or(0);
+                ask.text.replace_range(ask.cursor..ask.cursor + n, "");
+            }
+            KeyCode::Left if ask.cursor > 0 => {
+                ask.cursor = ask.text[..ask.cursor].char_indices().last().map(|(i, _)| i).unwrap_or(0);
+            }
+            KeyCode::Right if ask.cursor < ask.text.len() => {
+                ask.cursor += ask.text[ask.cursor..].chars().next().map(char::len_utf8).unwrap_or(0);
+            }
+            KeyCode::Home => ask.cursor = 0,
+            KeyCode::End => ask.cursor = ask.text.len(),
+            KeyCode::Char(c) if !ctrl => {
+                ask.text.insert(ask.cursor, c);
+                ask.cursor += c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+
+    /// Closes the request input, sending its request: an ask about the
+    /// selection, or a note on the whole draft
+    fn finish_ask(&mut self, send: bool) {
+        let Some(ask) = self.ask.take() else { return };
+        let request = ask.text.trim().to_string();
+        if !send || request.is_empty() {
+            return;
+        }
+        self.save_now();
+        let msg = request_message(&self.name(), ask.place, &request);
+        self.popup = None;
+        self.send(msg);
     }
 
     fn refresh(&mut self) {
@@ -306,10 +425,47 @@ impl App {
                 left = format!("─ {t} ");
             }
         }
-        let keys = " Ctrl+T rich/text · Ctrl+Q quit ─";
+        let keys = " Ctrl+Enter ask · Ctrl+R reply · Ctrl+T text ─";
         let fill = (area.width as usize).saturating_sub(left.chars().count() + keys.chars().count());
         let line = format!("{left}{}{keys}", "─".repeat(fill));
         buf.set_stringn(area.x, fy, &line, area.width as usize, head);
+
+        // the agent's box: the request being typed, a reply or notice, or
+        // its working line
+        let content = Rect { x: area.x, y: area.y + 1, width: area.width, height: self.height as u16 };
+        if self.popup.as_ref().is_some_and(|(_, until)| until.is_some_and(|t| Instant::now() >= t)) {
+            self.popup = None;
+        }
+        let profile = self.agent.as_ref().map(|a| a.profile.clone()).unwrap_or_else(|| crate::agent::Profile {
+            name: "Agent".into(),
+            border: Color::Rgb(0x9a, 0xa3, 0xb5),
+            text: Color::Rgb(0xc8, 0xcc, 0xd4),
+            glyph: "•".into(),
+            working: "Working".into(),
+        });
+        let text = Style::default().fg(profile.text);
+        if let Some(ask) = &self.ask {
+            let inner = boxes::max_width(content) - 4;
+            let width = inner.min(44.max(ask.text.chars().count() + 4));
+            let (lines, (row, col)) = boxes::input_lines(&ask.text, ask.cursor, width);
+            let lines: Vec<Line> = lines.into_iter().map(|l| Line::from(Span::styled(l, text))).collect();
+            let place = ask.place.as_ref().map(|(p, _)| p.trim_start_matches("lines ").trim_start_matches("line ").to_string());
+            let (x, y, _) = boxes::draw(f.buffer_mut(), content, &profile, place.as_deref(), &lines, width);
+            f.set_cursor_position((x + col as u16, y + row as u16));
+            return;
+        }
+        if let Some((lines, _)) = &self.popup {
+            let lines: Vec<Line> = lines.iter().map(|l| Line::from(Span::styled(l.clone(), text))).collect();
+            boxes::draw(f.buffer_mut(), content, &profile, None, &lines, 20);
+        } else if let Some(a) = self.agent.as_ref().filter(|a| a.working()) {
+            let secs = a.work_start.elapsed().as_secs();
+            let time = if secs < 60 { format!("{secs}s") } else { format!("{}m {}s", secs / 60, secs % 60) };
+            let line = Line::from(vec![
+                Span::styled(profile.glyph.clone(), Style::default().fg(profile.border)),
+                Span::styled(format!(" {} ({time})", profile.working), text),
+            ]);
+            boxes::draw(f.buffer_mut(), content, &profile, None, &[line], 20);
+        }
 
         // cursor
         let c = self.doc.cursor;
@@ -330,8 +486,14 @@ impl App {
             Event::Key(k) => self.key(k),
             Event::Mouse(m) => self.mouse(m),
             Event::Paste(s) => {
-                self.doc.insert(&s);
-                self.follow = true;
+                if let Some(ask) = self.ask.as_mut() {
+                    let s = s.replace(['\n', '\r'], " ");
+                    ask.text.insert_str(ask.cursor, &s);
+                    ask.cursor += s.len();
+                } else {
+                    self.doc.insert(&s);
+                    self.follow = true;
+                }
             }
             _ => {}
         }
@@ -406,13 +568,34 @@ impl App {
         let shift = m.contains(KeyModifiers::SHIFT);
         let alt = m.contains(KeyModifiers::ALT);
         let keep_goal = matches!(k.code, KeyCode::Up | KeyCode::Down);
+        if self.ask.is_some() {
+            self.ask_key(k);
+            return;
+        }
+        // a reply shown until the next key goes with it; the key still acts
+        if matches!(self.popup, Some((_, None))) {
+            self.popup = None;
+        }
         let c = self.doc.cursor;
         match k.code {
             KeyCode::Char('q') if ctrl => self.quit = true,
             KeyCode::Char('s') if cmd => {
                 self.save_now();
-                self.toast("Saved");
+                if self.agent.is_some() {
+                    let msg = format!("[draft] saved \"{}\"", self.name());
+                    self.send(msg);
+                } else {
+                    self.toast("Saved");
+                }
             }
+            KeyCode::Enter if ctrl && shift => {
+                self.doc.note();
+            }
+            KeyCode::Enter if ctrl => {
+                let place = self.doc.ask_place();
+                self.ask = Some(Ask { text: String::new(), cursor: 0, place });
+            }
+            KeyCode::Char('r') if ctrl => self.show_reply(None),
             KeyCode::Char('z') | KeyCode::Char('Z') if cmd && shift => self.doc.redo(),
             KeyCode::Char('z') if cmd => self.doc.undo(),
             KeyCode::Char('y') if ctrl => self.doc.redo(),
@@ -513,6 +696,12 @@ impl App {
         let rows = self.rows();
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                // a click anywhere cancels the request being typed
+                if self.ask.is_some() {
+                    self.finish_ask(false);
+                    return;
+                }
+                self.popup = None;
                 let Some(p) = self.pos_at(&rows, m.column, m.row) else { return };
                 let p = self.doc.clamp(p);
                 let count = match self.click {
@@ -610,6 +799,28 @@ impl App {
         if self.last_poll.elapsed() > Duration::from_millis(250) {
             self.last_poll = Instant::now();
             self.poll_disk();
+            self.poll_reply();
+        }
+        if let Some(a) = self.agent.as_mut() {
+            a.poll();
+            let notices: Vec<_> = a.notices.drain(..).collect();
+            for n in notices {
+                self.notice(&n.text, n.secs);
+            }
+        }
+    }
+
+    /// A new reply from the agent shows for 12 s
+    fn poll_reply(&mut self) {
+        if self.agent.is_none() {
+            return;
+        }
+        let m = mtime(&reply_path(&self.path));
+        if m != self.reply_mtime {
+            self.reply_mtime = m;
+            if m.is_some() && self.ask.is_none() {
+                self.show_reply(Some(12));
+            }
         }
     }
 
@@ -633,6 +844,15 @@ impl App {
         }
         self.save_now();
         Ok(())
+    }
+}
+
+/// What the agent gets for a request: an ask about a passage, by its place
+/// and quote, or a note on the whole draft
+fn request_message(name: &str, place: Option<(String, String)>, request: &str) -> String {
+    match place {
+        Some((place, quote)) => format!("[draft] ask \"{name}\" {place} («{quote}»): {request}"),
+        None => format!("[draft] note \"{name}\": {request}"),
     }
 }
 
@@ -793,6 +1013,30 @@ mod tests {
         assert_eq!(h.app.doc.text(), "Bone\ntwo\nthree (agent)\n", "both edits kept");
         h.app.save_now();
         assert_eq!(fs::read_to_string(&h.path).unwrap(), "Bone\ntwo\nthree (agent)\n");
+    }
+
+    #[test]
+    fn requests_are_worded_as_the_skill_expects() {
+        assert_eq!(
+            request_message("slack #x (gist)", Some(("line 3:5-12".into(), "a quote".into())), "shorter?"),
+            "[draft] ask \"slack #x (gist)\" line 3:5-12 («a quote»): shorter?"
+        );
+        assert_eq!(request_message("d", None, "tone it down"), "[draft] note \"d\": tone it down");
+    }
+
+    #[test]
+    fn ctrl_enter_opens_the_request_box_and_esc_closes_it() {
+        let mut h = Harness::new("one\ntwo", 60, 12);
+        let key = |code, modifiers| Event::Key(KeyEvent { code, modifiers, kind: KeyEventKind::Press, state: KeyEventState::NONE });
+        h.app.handle(key(KeyCode::Enter, KeyModifiers::CONTROL));
+        h.typ("hi");
+        let screen = h.frame().join("\n");
+        assert!(screen.contains("› hi"), "the request box: {screen}");
+        assert_eq!(h.app.doc.lines, vec!["one", "two"], "typing went to the box, not the draft");
+        h.app.handle(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!h.frame().join("\n").contains("› hi"));
+        h.app.handle(key(KeyCode::Enter, KeyModifiers::CONTROL | KeyModifiers::SHIFT));
+        assert_eq!(h.app.doc.lines[0], "⟦⟧one", "Ctrl+Shift+Enter: a note");
     }
 
     #[test]

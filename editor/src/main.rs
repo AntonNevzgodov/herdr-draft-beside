@@ -1,7 +1,9 @@
 // A draft editor for the terminal: Markdown drawn as it reads, the cursor's
 // line as typed. Every row on screen is laid out by this program, so
 // scrolling, clicks and wrapping follow what's shown.
+mod agent;
 mod app;
+mod boxes;
 mod doc;
 mod highlight;
 mod layout;
@@ -25,6 +27,14 @@ fn main() -> io::Result<()> {
     let path = PathBuf::from(path);
     let text = fs::read_to_string(&path).unwrap_or_default();
     let mut app = app::App::new(path, &text);
+    // open-draft.sh names the agent's pane and kind
+    let pane = std::env::var("DRAFT_AGENT_PANE").unwrap_or_default();
+    if !pane.is_empty() {
+        if let Some(root) = agent::skill_root() {
+            let kind = std::env::var("DRAFT_AGENT_KIND").unwrap_or_default();
+            app.set_agent(agent::Agent::new(pane, kind, root));
+        }
+    }
     let mut terminal = ratatui::init();
     let _ = execute!(stdout(), EnableMouseCapture, EnableBracketedPaste, SetCursorStyle::SteadyBar);
     let _ = execute!(stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));

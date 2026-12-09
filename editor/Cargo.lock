@@ -365,6 +365,7 @@ dependencies = [
  "diffy",
  "pulldown-cmark",
  "ratatui",
+ "serde_json",
  "syntect",
  "two-face",
  "unicode-segmentation",

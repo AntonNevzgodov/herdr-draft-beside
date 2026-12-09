@@ -251,6 +251,62 @@ impl Doc {
         self.remove(start, self.cursor);
     }
 
+    /// Ctrl+Shift+Enter: an empty ⟦note⟧ with the cursor inside, or the
+    /// selection wrapped in one with the cursor before its ⟧. Nothing when
+    /// the selection holds a bracket of its own. One undo step.
+    pub fn note(&mut self) -> bool {
+        const OPEN: &str = "⟦";
+        const CLOSE: &str = "⟧";
+        match self.selection() {
+            Some((a, b)) => {
+                let text = self.selected_text().unwrap_or_default();
+                if text.contains(OPEN) || text.contains(CLOSE) {
+                    return false;
+                }
+                self.snapshot(EditKind::Other);
+                self.lines[b.line].insert_str(b.col, CLOSE);
+                self.lines[a.line].insert_str(a.col, OPEN);
+                let shift = if a.line == b.line { OPEN.len() } else { 0 };
+                self.cursor = Pos::new(b.line, b.col + shift);
+            }
+            None => {
+                self.snapshot(EditKind::Other);
+                let Pos { line, col } = self.cursor;
+                self.lines[line].insert_str(col, &format!("{OPEN}{CLOSE}"));
+                self.cursor = Pos::new(line, col + OPEN.len());
+            }
+        }
+        self.anchor = None;
+        self.version += 1;
+        true
+    }
+
+    /// Where the selection is and what it says, for an ask: "line 3:5-12" or
+    /// "lines 3:5-4:2" (columns in characters from 1, the end inclusive), and
+    /// its text with each line trimmed, joined by " ⏎ ", cut to 160
+    /// characters
+    pub fn ask_place(&self) -> Option<(String, String)> {
+        let (a, mut b) = self.selection()?;
+        // a selection ending at a line start ends with the line before's break
+        if b.col == 0 && b.line > a.line {
+            b = Pos::new(b.line - 1, self.lines[b.line - 1].len());
+        }
+        let chars = |p: Pos| self.lines[p.line][..p.col].chars().count();
+        let (sl, sc, el, ec) = (a.line + 1, chars(a) + 1, b.line + 1, chars(b));
+        let place = if sl == el {
+            if ec > sc { format!("line {sl}:{sc}-{ec}") } else { format!("line {sl}:{sc}") }
+        } else {
+            format!("lines {sl}:{sc}-{el}:{ec}")
+        };
+        let joined = self.selected_text()?.lines().map(str::trim).collect::<Vec<_>>().join(" ⏎ ");
+        let quote = if joined.chars().count() > 160 {
+            joined.chars().take(160).collect::<String>() + "…"
+        } else {
+            joined
+        };
+        Some((place, quote))
+    }
+
     pub fn prev_boundary(&self, p: Pos) -> Pos {
         if p.col == 0 {
             return if p.line > 0 { Pos::new(p.line - 1, self.lines[p.line - 1].len()) } else { p };
@@ -405,6 +461,33 @@ mod tests {
         d.cursor = Pos::new(0, 11);
         d.insert("there");
         assert_eq!(d.lines, vec!["hello there"]);
+    }
+
+    #[test]
+    fn a_note_goes_in_empty_or_around_the_selection() {
+        let mut d = doc("hello world", 0, 5);
+        d.note();
+        assert_eq!(d.lines[0], "hello⟦⟧ world");
+        assert_eq!(d.cursor, Pos::new(0, 5 + "⟦".len()), "typing goes inside");
+        let mut d = doc("hello world", 0, 11);
+        d.anchor = Some(Pos::new(0, 6));
+        d.note();
+        assert_eq!(d.lines[0], "hello ⟦world⟧");
+        assert_eq!(d.cursor, Pos::new(0, "hello ⟦world".len()), "typing goes before the ⟧");
+        d.undo();
+        assert_eq!(d.lines[0], "hello world", "one undo step");
+    }
+
+    #[test]
+    fn an_ask_names_the_selections_place_and_quotes_it() {
+        let mut d = doc("  first line\nsecond", 0, 2);
+        d.anchor = Some(Pos::new(0, 2));
+        d.cursor = Pos::new(0, 7);
+        assert_eq!(d.ask_place(), Some(("line 1:3-7".into(), "first".into())));
+        d.cursor = Pos::new(1, 3);
+        assert_eq!(d.ask_place(), Some(("lines 1:3-2:3".into(), "first line ⏎ sec".into())));
+        d.cursor = Pos::new(1, 0);
+        assert_eq!(d.ask_place().unwrap().0, "line 1:3-12", "ending at a line start: the line before");
     }
 
     #[test]
