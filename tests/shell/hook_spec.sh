@@ -26,6 +26,15 @@ test_stop_sends_the_agent_back_for_a_missing_reply() {
   has '"slack #general (release notes)"' "$(jq -r .reason <<<"$out")" "reason"
 }
 
+test_messages_naming_a_diff_are_requests_too() {
+  prompt '[draft] saved "text (a)": lines 3-4 changed (diff in .text (a).diff)'
+  prompt '[draft] saved "text (b)": no changes since your last look'
+  prompt '[draft] note "text (c)" [lines 2 changed, diff in .text (c).diff]: shorter'
+  local out
+  out="$(stop)"
+  has '"text (a)", "text (b)", "text (c)"' "$(jq -r .reason <<<"$out")" "reason"
+}
+
 test_stop_lets_the_agent_stop_once_it_was_sent_back() {
   prompt '[draft] note "text (x)": shorter'
   eq "" "$(stop true)" "output"

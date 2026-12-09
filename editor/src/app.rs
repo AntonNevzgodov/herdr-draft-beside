@@ -2,6 +2,7 @@
 // file kept in step with the disk.
 use crate::agent::{reply_lines, reply_path, Agent};
 use crate::boxes;
+use crate::changes::changes;
 use crate::doc::{Doc, Pos};
 use crate::highlight::Highlighter;
 use crate::layout::{cursor_xy, hit, line_rows, table_rows, Ctx, Row, DIM};
@@ -65,6 +66,9 @@ pub struct App {
     /// The request being typed in the agent's box
     ask: Option<Ask>,
     reply_mtime: Option<SystemTime>,
+    /// The draft as the agent last saw it: as it wrote it, or as a message
+    /// last told it. Its messages carry the changes since.
+    agent_seen: String,
 }
 
 struct Ask {
@@ -129,6 +133,7 @@ impl App {
             popup: None,
             ask: None,
             reply_mtime: None,
+            agent_seen: text.replace("\r\n", "\n"),
         }
     }
 
@@ -160,6 +165,32 @@ impl App {
             return;
         }
         self.popup = Some((lines, secs.map(|s| Instant::now() + Duration::from_secs(s))));
+    }
+
+    /// The draft's changes since the agent last saw it, written to
+    /// .<name>.diff: their lines and the diff file's name. The draft is then
+    /// what the agent has seen.
+    fn new_changes(&mut self) -> Option<(String, String)> {
+        let now = self.doc.text();
+        let file = self.path.file_name().and_then(|s| s.to_str()).unwrap_or("draft.md").to_string();
+        let c = changes(&file, &self.agent_seen, &now)?;
+        let diff_path = self.path.with_file_name(format!(".{}.diff", self.name()));
+        if fs::write(&diff_path, &c.diff).is_err() {
+            return None;
+        }
+        self.agent_seen = now;
+        let diff_name = diff_path.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+        Some((c.lines, diff_name))
+    }
+
+    /// Cmd+S: the draft saved, and the agent told what changed
+    fn saved_message(&mut self) -> String {
+        self.save_now();
+        let name = self.name();
+        match self.new_changes() {
+            Some((lines, diff)) => format!("[draft] saved \"{name}\": lines {lines} changed (diff in {diff})"),
+            None => format!("[draft] saved \"{name}\": no changes since your last look"),
+        }
     }
 
     fn send(&mut self, msg: String) {
@@ -219,7 +250,8 @@ impl App {
             return;
         }
         self.save_now();
-        let msg = request_message(&self.name(), ask.place, &request);
+        let changed = self.new_changes();
+        let msg = request_message(&self.name(), ask.place, changed, &request);
         self.popup = None;
         self.send(msg);
     }
@@ -582,7 +614,7 @@ impl App {
             KeyCode::Char('s') if cmd => {
                 self.save_now();
                 if self.agent.is_some() {
-                    let msg = format!("[draft] saved \"{}\"", self.name());
+                    let msg = self.saved_message();
                     self.send(msg);
                 } else {
                     self.toast("Saved");
@@ -758,6 +790,9 @@ impl App {
         if disk == self.base {
             return;
         }
+        // a change the editor didn't write is the agent's: it knows the
+        // text it wrote
+        self.agent_seen = disk.clone();
         if self.doc.version == self.synced {
             self.doc.replace_text(&disk);
             self.synced = self.doc.version;
@@ -848,11 +883,13 @@ impl App {
 }
 
 /// What the agent gets for a request: an ask about a passage, by its place
-/// and quote, or a note on the whole draft
-fn request_message(name: &str, place: Option<(String, String)>, request: &str) -> String {
+/// and quote, or a note on the whole draft; with the draft's changes since
+/// the agent's last look, when there are any
+fn request_message(name: &str, place: Option<(String, String)>, changed: Option<(String, String)>, request: &str) -> String {
+    let changed = changed.map(|(lines, diff)| format!(" [lines {lines} changed, diff in {diff}]")).unwrap_or_default();
     match place {
-        Some((place, quote)) => format!("[draft] ask \"{name}\" {place} («{quote}»): {request}"),
-        None => format!("[draft] note \"{name}\": {request}"),
+        Some((place, quote)) => format!("[draft] ask \"{name}\" {place} («{quote}»){changed}: {request}"),
+        None => format!("[draft] note \"{name}\"{changed}: {request}"),
     }
 }
 
@@ -1018,10 +1055,36 @@ mod tests {
     #[test]
     fn requests_are_worded_as_the_skill_expects() {
         assert_eq!(
-            request_message("slack #x (gist)", Some(("line 3:5-12".into(), "a quote".into())), "shorter?"),
+            request_message("slack #x (gist)", Some(("line 3:5-12".into(), "a quote".into())), None, "shorter?"),
             "[draft] ask \"slack #x (gist)\" line 3:5-12 («a quote»): shorter?"
         );
-        assert_eq!(request_message("d", None, "tone it down"), "[draft] note \"d\": tone it down");
+        assert_eq!(request_message("d", None, None, "tone it down"), "[draft] note \"d\": tone it down");
+        assert_eq!(
+            request_message("d", None, Some(("4".into(), ".d.diff".into())), "ok?"),
+            "[draft] note \"d\" [lines 4 changed, diff in .d.diff]: ok?"
+        );
+    }
+
+    #[test]
+    fn a_save_tells_the_agent_only_what_changed_since_its_last_look() {
+        let mut h = Harness::new("one\ntwo\nthree\n", 40, 10);
+        h.typ("X");
+        let name = h.app.name();
+        let diff_path = h.path.with_file_name(format!(".{name}.diff"));
+        let msg = h.app.saved_message();
+        assert_eq!(msg, format!("[draft] saved \"{name}\": lines 1 changed (diff in .{name}.diff)"));
+        let diff = fs::read_to_string(&diff_path).unwrap();
+        assert!(diff.contains("-one\n+Xone\n"), "{diff}");
+        assert_eq!(h.app.saved_message(), format!("[draft] saved \"{name}\": no changes since your last look"));
+        // the agent's own edit is what it has seen: the next diff starts there
+        fs::write(&h.path, "Xone\ntwo (agent)\nthree\n").unwrap();
+        h.app.poll_disk();
+        h.typ("Y");
+        h.app.saved_message();
+        let diff = fs::read_to_string(&diff_path).unwrap();
+        assert!(diff.contains("-Xone\n+XYone\n"), "{diff}");
+        assert!(!diff.contains("-two") && !diff.contains("+two"), "the agent's own change isn't sent back: {diff}");
+        let _ = fs::remove_file(diff_path);
     }
 
     #[test]

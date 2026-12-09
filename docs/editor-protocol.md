@@ -37,6 +37,18 @@ Send each with `scripts/bridge.sh send "$DRAFT_AGENT_PANE" "<message>"`. The age
 - `<quote>` is the selected text (whole lines for `lines A-B`), each line trimmed and joined with ` ⏎ `, cut to 160 characters with a trailing `…`. The agent finds the passage by the quote, since positions can shift.
 - Autosave before sending an ask or note, so the agent reads what the user sees.
 
+### Changes since the agent's last look (optional)
+
+An editor can save the agent re-reading the whole draft by sending what changed since the agent last saw it. It keeps that text: the draft as opened, then as the agent last wrote it (a change on disk the editor didn't make), then as the last message with a diff described it. On a message, it writes the user's edits since then to `.<name>.diff` next to the draft (a git-style unified diff, `diff --git` header, one line of context) and names the changed lines, numbered in the draft as it is now:
+
+| Trigger | Message |
+|---|---|
+| Explicit save, with changes | `[draft] saved "<name>": lines 12-15, 40 changed (diff in .<name>.diff)` |
+| Explicit save, none | `[draft] saved "<name>": no changes since your last look` |
+| Ask or note, with changes | `[draft] ask "<name>" <where> («<quote>») [lines 3-4 changed, diff in .<name>.diff]: <request>` (a note likewise, after `"<name>"`) |
+
+The agent then reads the diff instead of the draft, and only the lines it edits.
+
 `bridge.sh send` exit codes:
 
 | Code | Meaning | Editor does |

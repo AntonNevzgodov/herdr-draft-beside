@@ -54,9 +54,11 @@ Markdown drafts (Linear, GitHub, Notion, prompt) and Slack drafts open in rich m
 
 ## Messages from the editor
 
-- `[draft] saved "<name>"`: the user saved and wants you to look.
+- `[draft] saved "<name>"`: the user saved and wants you to look. It can say what changed since your last look, `[draft] saved "<name>": lines 12-15, 40 changed (diff in .<name>.diff)`, or that nothing did, `…: no changes since your last look`.
 - `[draft] ask "<name>" <where> («<quote>»): <request>`: about that passage. `<where>` is `line L:C1-C2`, `lines L1:C1-L2:C2` (columns in characters) or `lines A-B`; positions can shift, so find the passage by the quote (the selected text, lines joined with ` ⏎ `, cut at 160 characters).
 - `[draft] note "<name>": <request>`: about the whole draft.
+
+An ask or note can carry the changes since your last look before its colon: `[draft] note "<name>" [lines 3-4 changed, diff in .<name>.diff]: <request>`. `.<name>.diff` sits next to the draft: a git-style unified diff, one line of context, of the user's edits since you last saw the draft (your last edit to it, or the last message that sent a diff).
 - `[draft] setup "<name>": <what's missing>`: the draft's pane needs jq and/or Neovim 0.12 or newer and the user pressed Enter to have you install them, which is their go-ahead. On macOS install what's missing with `brew install jq neovim` (or `brew upgrade neovim`); without Homebrew, say how to install it. The pane starts the editor by itself once all is there; confirm in chat, no reply file.
 - `[draft] extras "<name>": <what they want>`: on its one-time checklist the user ticked your mascot and/or the services' own icons, and pressed Enter, which is their go-ahead. For the mascot run `"<skill>/scripts/fetch-mascot.sh" <kind>` (if it says Python 3 is required, install it first: on macOS `xcode-select --install`, Apple's command line tools, or `brew install python`; on Linux the system's `python3` package); for the icons run `"<skill>/scripts/fetch-icons.sh"`. The pane starts the editor by itself once they're there; confirm in chat, no reply file.
 
@@ -64,7 +66,7 @@ The file is `<drafts>/<name>.md`. "Edited" or "look" in chat counts as a save.
 
 ## Handling
 
-1. Read the draft right before every edit; the file on disk is the truth, never revert the user's changes. Prefer small edits; if one fails because the editor autosaved, read again and redo it.
+1. When a message names a diff, read the diff, not the whole draft; "no changes since your last look" needs no read at all. Before an edit, read only the lines you change (Claude Code: Read with offset and limit; Codex: `apply_patch` needs no read). Without a diff, read the draft right before every edit. The file on disk is the truth; never revert the user's changes. Prefer small edits; if one fails because the editor autosaved, read those lines again and redo it.
 2. On a save, `⟦…⟧` passages are notes to you: quote them in chat as a blockquote, act on them, and remove each note including its brackets in the same edit. The removal is expected, so the reply never mentions it. Without notes, respect the user's wording and fix only clear problems.
 3. Reply in one to three short lines ("Looks good", what was fixed, or what changed and why), never repeating draft text. Write it to `<drafts>/.<name>.reply` after the last edit: a dot, the draft's file name without `.md`, then `.reply` (`.slack #general (release notes).reply`). Name that path literally in the tool call, where the plugin's hook looks for it, and give the same text in chat. Every `[draft]` message gets a reply file for the draft it names (other drafts changed along the way get their own); a request typed in this pane gets a chat answer only.
 
@@ -85,4 +87,4 @@ Without the tools a finish needs, `pbcopy` the text and say what's left to do.
 
 ## Cleanup
 
-When the user says it went out ("Sent", "Posted") or you published it: `herdr pane close <pane-id>`, delete the draft and its `.reply`, confirm in one line (ask which if unclear). Done or abandoned without sending: close the pane, keep the file. Quitting the editor (Ctrl+Q) closes its pane itself; skip closing a pane that's already gone. Never close panes this skill didn't create.
+When the user says it went out ("Sent", "Posted") or you published it: `herdr pane close <pane-id>`, delete the draft and its `.reply` and `.diff`, confirm in one line (ask which if unclear). Done or abandoned without sending: close the pane, keep the file. Quitting the editor (Ctrl+Q) closes its pane itself; skip closing a pane that's already gone. Never close panes this skill didn't create.

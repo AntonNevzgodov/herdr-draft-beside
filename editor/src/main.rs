@@ -4,6 +4,7 @@
 mod agent;
 mod app;
 mod boxes;
+mod changes;
 mod doc;
 mod highlight;
 mod layout;
