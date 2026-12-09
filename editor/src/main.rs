@@ -3,9 +3,11 @@
 // scrolling, clicks and wrapping follow what's shown.
 mod agent;
 mod app;
+mod assets;
 mod boxes;
 mod changes;
 mod doc;
+mod herdr;
 mod highlight;
 mod layout;
 mod mascot;
@@ -32,12 +34,9 @@ fn main() -> io::Result<()> {
     let mut app = app::App::new(path, &text);
     // open-draft.sh names the agent's pane and kind
     let pane = std::env::var("DRAFT_AGENT_PANE").unwrap_or_default();
-    if let Some(root) = agent::skill_root() {
-        app.set_skill_root(&root);
-        if !pane.is_empty() {
-            let kind = std::env::var("DRAFT_AGENT_KIND").unwrap_or_default();
-            app.set_agent(agent::Agent::new(pane, kind, root));
-        }
+    if !pane.is_empty() {
+        let kind = std::env::var("DRAFT_AGENT_KIND").unwrap_or_default();
+        app.set_agent(agent::Agent::new(pane, kind));
     }
     // ratatui::init's setup, on a backend that never clears the screen
     ratatui::crossterm::terminal::enable_raw_mode()?;

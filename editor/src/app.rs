@@ -93,11 +93,9 @@ pub struct App {
     /// The draft as the agent last saw it: as it wrote it, or as a message
     /// last told it. Its messages carry the changes since.
     agent_seen: String,
-    /// The destinations' labels and colours (the skill's
-    /// assets/destinations.json), the skill's folder, and the destination's
-    /// logo's image id once it's sent to the terminal
+    /// The destinations' labels and colours (assets/destinations.json), and
+    /// the destination's logo's image id once it's sent to the terminal
     dests: serde_json::Value,
-    skill_root: Option<PathBuf>,
     logo: Option<u32>,
     find: Option<Find>,
     /// Where the last frame put the cursor
@@ -287,8 +285,7 @@ impl App {
             ask: None,
             reply_mtime: None,
             agent_seen: text.replace("\r\n", "\n"),
-            dests: serde_json::Value::Null,
-            skill_root: None,
+            dests: serde_json::from_str(crate::assets::DESTINATIONS).unwrap_or(serde_json::Value::Null),
             logo: None,
             find: None,
             cursor_at: None,
@@ -311,14 +308,6 @@ impl App {
         }
     }
 
-    /// The skill's folder, for the destinations' labels and colours
-    pub fn set_skill_root(&mut self, root: &std::path::Path) {
-        if let Ok(s) = fs::read_to_string(root.join("assets/destinations.json")) {
-            self.dests = serde_json::from_str(&s).unwrap_or(serde_json::Value::Null);
-        }
-        self.skill_root = Some(root.to_path_buf());
-    }
-
     /// The destination's logo sent to the terminal as a 2-cell image: the
     /// service's own icon in the data folder's icons/ (fetch-icons.sh), else
     /// the plugin's generic one
@@ -328,9 +317,8 @@ impl App {
         let (Some(icon), Some(id)) = (d.and_then(|d| d["icon"].as_str()), d.and_then(|d| d["image_id"].as_u64())) else {
             return;
         };
-        let own = crate::mascot::data_dir().join("icons").join(icon);
-        let file = if own.is_file() { own } else { self.skill_root.clone().unwrap_or_default().join("assets/logos").join(icon) };
-        if let Ok(png) = fs::read(file) {
+        let own = fs::read(crate::mascot::data_dir().join("icons").join(icon)).ok();
+        if let Some(png) = own.or_else(|| crate::assets::logo(icon).map(<[u8]>::to_vec)) {
             if crate::mascot::send_image(&mut io::stdout(), &png, id as u32, 2, 1).is_ok() {
                 self.logo = Some(id as u32);
             }
@@ -2010,7 +1998,6 @@ mod tests {
     #[test]
     fn the_header_names_the_destination_target_and_gist() {
         let mut h = Harness::new("x", 70, 6);
-        h.app.set_skill_root(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skills/draft-beside"));
         h.app.path = PathBuf::from("/tmp/slack #general (release notes).md");
         let top = h.frame()[0].clone();
         assert!(top.contains("✎ SLACK · #general · release notes"), "{top}");
@@ -2028,7 +2015,6 @@ mod tests {
             let path = dir.join(name);
             fs::write(&path, "x\n*a* **b**").unwrap();
             let mut app = App::new(path.clone(), "x\n*a* **b**");
-            app.set_skill_root(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skills/draft-beside"));
             app.refresh();
             assert_eq!(!app.an.lines[1].is_hidden(0), raw_stars, "{name}");
         }

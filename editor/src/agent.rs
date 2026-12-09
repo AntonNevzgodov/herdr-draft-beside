@@ -1,13 +1,13 @@
 // The agent on the other side of the draft (Claude Code, Codex, any agent
-// herdr recognises): who it is, what it's doing, and sending it requests.
-// All of it goes through the skill's scripts/bridge.sh, as the Neovim client
-// does: `watch` streams the agent's status, `send` delivers a request.
+// herdr recognises): who it is, what it's doing, and sending it requests,
+// all through herdr (herdr.rs).
+use crate::herdr::{AgentInfo, Herdr};
 use ratatui::style::Color;
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -77,14 +77,16 @@ pub struct Notice {
 
 pub struct Agent {
     pub pane: String,
-    root: PathBuf,
+    herdr: Herdr,
     profiles: Value,
     pub kind: String,
     pub profile: Profile,
     pub status: String,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
-    watcher: Arc<Mutex<Option<Child>>>,
+    /// The process id of the watcher's running `herdr agent wait`
+    watcher: Arc<Mutex<Option<u32>>>,
+    stopped: Arc<AtomicBool>,
     waker: WakerSlot,
     pending: VecDeque<String>,
     sending: bool,
@@ -99,32 +101,18 @@ pub struct Agent {
     pub notices: Vec<Notice>,
 }
 
-/// The skill's folder: DRAFT_ROOT, else found up from this program's own
-/// path (editor/target/<profile>/ inside the plugin's repository)
-pub fn skill_root() -> Option<PathBuf> {
-    if let Ok(r) = std::env::var("DRAFT_ROOT") {
-        if !r.is_empty() {
-            return Some(PathBuf::from(r));
-        }
-    }
-    let exe = std::env::current_exe().ok()?;
-    exe.ancestors().find_map(|dir| {
-        let skill = dir.join("skills/draft-beside");
-        skill.join("scripts/bridge.sh").is_file().then_some(skill)
-    })
-}
-
 impl Agent {
-    pub fn new(pane: String, kind: String, root: PathBuf) -> Self {
-        let profiles = std::fs::read_to_string(root.join("assets/agents.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or(Value::Null);
+    pub fn new(pane: String, kind: String) -> Self {
+        Agent::with(pane, kind, Herdr::default())
+    }
+
+    pub fn with(pane: String, kind: String, herdr: Herdr) -> Self {
+        let profiles = serde_json::from_str(crate::assets::AGENTS).unwrap_or(Value::Null);
         let (tx, rx) = channel();
         let profile = profile(&profiles, &kind);
         Agent {
             pane,
-            root,
+            herdr,
             profiles,
             kind,
             profile,
@@ -132,6 +120,7 @@ impl Agent {
             tx,
             rx,
             watcher: Arc::new(Mutex::new(None)),
+            stopped: Arc::new(AtomicBool::new(false)),
             waker: Arc::new(Mutex::new(None)),
             pending: VecDeque::new(),
             sending: false,
@@ -165,48 +154,64 @@ impl Agent {
         !self.pane.is_empty()
     }
 
-    fn bridge(&self) -> PathBuf {
-        self.root.join("scripts/bridge.sh")
-    }
-
-    /// Streams the agent's status from `bridge.sh watch`, restarting it if
-    /// it stops
+    /// Streams the agent's status, one line now and one per change (idle,
+    /// working, blocked, done, unknown); before the first, and whenever
+    /// another kind of agent takes over the pane, a line "agent <kind>".
+    /// Each `herdr agent wait` returns as soon as the status is any other
+    /// than the last one sent, at once the first time. Keeps retrying while
+    /// the agent or herdr is unavailable.
     pub fn watch(&self) {
         if !self.linked() {
             return;
         }
-        let (bridge, pane, tx, slot) = (self.bridge(), self.pane.clone(), self.tx.clone(), self.watcher.clone());
-        let waker = self.waker.clone();
-        thread::spawn(move || loop {
-            let child = Command::new("bash")
-                .arg(&bridge)
-                .args(["watch", &pane])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn();
-            let Ok(mut child) = child else { return };
-            let out = child.stdout.take();
-            *slot.lock().unwrap() = Some(child);
-            if let Some(out) = out {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if tx.send(Msg::Line(line.trim().to_string())).is_err() {
+        let (herdr, pane, tx, waker) = (self.herdr.clone(), self.pane.clone(), self.tx.clone(), self.waker.clone());
+        let (slot, stopped) = (self.watcher.clone(), self.stopped.clone());
+        thread::spawn(move || {
+            let (mut last, mut last_kind) = (String::new(), String::new());
+            while !stopped.load(Ordering::SeqCst) {
+                let until: Vec<&str> = ["idle", "working", "blocked", "done", "unknown"].into_iter().filter(|s| *s != last).collect();
+                let child = herdr.agent_wait_command(&pane, &until).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+                let Ok(child) = child else {
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                *slot.lock().unwrap() = Some(child.id());
+                let out = child.wait_with_output();
+                *slot.lock().unwrap() = None;
+                if stopped.load(Ordering::SeqCst) {
+                    return;
+                }
+                let info = out.ok().and_then(|o| crate::herdr::reply(o.status.success(), &o.stdout, &o.stderr).ok());
+                let Some(info) = info.as_ref().and_then(AgentInfo::from_reply).filter(|i| !i.status.is_empty()) else {
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                let mut lines = Vec::new();
+                if let Some(kind) = info.kind.filter(|k| *k != last_kind) {
+                    lines.push(format!("agent {kind}"));
+                    last_kind = kind;
+                }
+                if info.status != last {
+                    lines.push(info.status.clone());
+                    last = info.status;
+                } else {
+                    thread::sleep(Duration::from_millis(200));
+                }
+                for l in lines {
+                    if tx.send(Msg::Line(l)).is_err() {
                         return;
                     }
                     wake(&waker);
                 }
             }
-            if slot.lock().unwrap().is_none() {
-                return;
-            }
-            thread::sleep(Duration::from_secs(2));
         });
     }
 
-    /// Stops the watcher (bridge.sh's TERM trap stops its herdr child)
+    /// Stops the watcher and its `herdr agent wait`
     pub fn stop(&self) {
-        if let Some(mut c) = self.watcher.lock().unwrap().take() {
-            let _ = Command::new("kill").arg(c.id().to_string()).status();
-            let _ = c.wait();
+        self.stopped.store(true, Ordering::SeqCst);
+        if let Some(pid) = self.watcher.lock().unwrap().take() {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
         }
     }
 
@@ -232,12 +237,12 @@ impl Agent {
         self.seen_busy = false;
         self.awaiting_since = Instant::now();
         self.work_start = Instant::now();
-        let (bridge, pane, tx, waker) = (self.bridge(), self.pane.clone(), self.tx.clone(), self.waker.clone());
+        let (herdr, pane, tx, waker) = (self.herdr.clone(), self.pane.clone(), self.tx.clone(), self.waker.clone());
+        let name = self.profile.name.clone();
         thread::spawn(move || {
-            let out = Command::new("bash").arg(&bridge).args(["send", &pane, &msg]).output();
-            let msg = match out {
-                Ok(o) => Msg::Sent { code: o.status.code().unwrap_or(1), err: String::from_utf8_lossy(&o.stderr).into() },
-                Err(e) => Msg::Sent { code: 1, err: e.to_string() },
+            let msg = match herdr.send(&pane, &name, &msg) {
+                Ok(()) => Msg::Sent { code: 0, err: String::new() },
+                Err((code, err)) => Msg::Sent { code, err },
             };
             let _ = tx.send(msg);
             wake(&waker);
@@ -249,9 +254,7 @@ impl Agent {
     }
 
     fn set_kind(&mut self, kind: &str) {
-        let valid = kind.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-            && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-        if valid && kind != self.kind {
+        if crate::herdr::valid_kind(kind) && kind != self.kind {
             self.kind = kind.to_string();
             self.profile = profile(&self.profiles, kind);
         }
@@ -362,8 +365,7 @@ mod tests {
     use super::*;
 
     fn agent() -> Agent {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skills/draft-beside");
-        Agent::new("w1:p1".into(), "claude".into(), root)
+        Agent::with("w1:p1".into(), "claude".into(), crate::herdr::tests::fake().0)
     }
 
     #[test]
