@@ -8,6 +8,7 @@ mod changes;
 mod doc;
 mod highlight;
 mod layout;
+mod mascot;
 mod md;
 mod term;
 

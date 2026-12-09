@@ -26,8 +26,16 @@ pub enum Place {
 /// Draws the box over the area with these lines (wrapped to fit), at least
 /// min_inner columns inside; returns where its text starts and its inner
 /// width
-pub fn draw(buf: &mut Buffer, area: Rect, p: &Profile, subtitle: Option<&str>, lines: &[Line], min_inner: usize) -> (u16, u16, usize) {
-    draw_at(buf, area, Place::BottomRight, p, subtitle, lines, min_inner, None)
+pub fn draw(
+    buf: &mut Buffer,
+    area: Rect,
+    p: &Profile,
+    subtitle: Option<&str>,
+    lines: &[Line],
+    min_inner: usize,
+    mascot: Option<Span<'static>>,
+) -> (u16, u16, usize) {
+    draw_at(buf, area, Place::BottomRight, p, subtitle, lines, min_inner, None, mascot)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -40,6 +48,7 @@ pub fn draw_at(
     lines: &[Line],
     min_inner: usize,
     max_inner: Option<usize>,
+    mascot: Option<Span<'static>>,
 ) -> (u16, u16, usize) {
     let max_inner = max_inner.unwrap_or(max_width(area) - 4).min((area.width as usize).saturating_sub(6));
     let natural = lines.iter().map(|l| l.width()).max().unwrap_or(0);
@@ -65,7 +74,12 @@ pub fn draw_at(
     let rect = Rect { x, y, width: w.min(area.width), height: h.min(area.height) };
     Clear.render(rect, buf);
     let border = Style::default().fg(p.border);
-    let mut title = vec![Span::styled(" ", border), Span::styled(p.name.clone(), border)];
+    let mut title = vec![Span::styled(" ", border)];
+    if let Some(m) = mascot {
+        title.push(m);
+        title.push(Span::styled(" ", border));
+    }
+    title.push(Span::styled(p.name.clone(), border));
     if let Some(sub) = subtitle {
         title.push(Span::styled(format!(" · {sub}"), Style::default().fg(p.text)));
     }

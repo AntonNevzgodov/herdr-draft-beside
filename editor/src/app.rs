@@ -3,6 +3,7 @@
 use crate::agent::{reply_lines, reply_path, Agent};
 use crate::boxes::{self, Place};
 use crate::changes::changes;
+use crate::mascot::Mascot;
 use crate::term::NoClear;
 use crate::doc::{Doc, Pos};
 use crate::highlight::Highlighter;
@@ -79,8 +80,8 @@ pub struct App {
     highlighter: Highlighter,
     agent: Option<Agent>,
     /// The agent's box with a reply or a notice: until when (None: until
-    /// the next key)
-    popup: Option<(Vec<String>, Option<Instant>)>,
+    /// the next key), and its mascot's state (done, fail, idle)
+    popup: Option<(Vec<String>, Option<Instant>, &'static str)>,
     /// The request being typed in the agent's box
     ask: Option<Ask>,
     reply_mtime: Option<SystemTime>,
@@ -93,6 +94,12 @@ pub struct App {
     find: Option<Find>,
     /// Where the last frame put the cursor
     cursor_at: Option<Position>,
+    /// The agent's mascot, the kind it's for, and what its box shows since
+    /// when, to animate it
+    mascot: Option<Mascot>,
+    mascot_kind: String,
+    box_shown: (String, Instant),
+    mascot_next: Option<Instant>,
     /// The last text found, for F3 / Shift+F3, and the draft's version its
     /// matches stay highlighted for
     last_search: String,
@@ -170,6 +177,10 @@ impl App {
             dests: serde_json::Value::Null,
             find: None,
             cursor_at: None,
+            mascot: None,
+            mascot_kind: String::new(),
+            box_shown: (String::new(), Instant::now()),
+            mascot_next: None,
             last_search: String::new(),
             find_shown: None,
             help: false,
@@ -235,7 +246,7 @@ impl App {
     }
 
     fn notice(&mut self, text: &str, secs: u64) {
-        self.popup = Some((vec![text.to_string()], Some(Instant::now() + Duration::from_secs(secs))));
+        self.popup = Some((vec![text.to_string()], Some(Instant::now() + Duration::from_secs(secs)), "idle"));
     }
 
     /// The agent's last reply, for a while or until the next key
@@ -246,7 +257,7 @@ impl App {
             self.notice(&text, 3);
             return;
         }
-        self.popup = Some((lines, secs.map(|s| Instant::now() + Duration::from_secs(s))));
+        self.popup = Some((lines, secs.map(|s| Instant::now() + Duration::from_secs(s)), "done"));
     }
 
     /// The draft's changes since the agent last saw it, written to
@@ -321,6 +332,28 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The mascot frame for the box shown (key names it: a new box starts
+    /// the animation over), noting when the next frame is due
+    fn mascot_frame(&mut self, key: &str, state: &str) -> Option<Span<'static>> {
+        if self.box_shown.0 != key {
+            self.box_shown = (key.to_string(), Instant::now());
+        }
+        let (span, next) = self.mascot.as_ref()?.frame(state, self.box_shown.1.elapsed())?;
+        self.mascot_next = next.map(|d| Instant::now() + d);
+        Some(span)
+    }
+
+    /// The agent's mascot sent to the terminal, for the agent in its pane
+    /// now
+    fn load_mascot(&mut self) {
+        let Some(a) = &self.agent else { return };
+        if a.kind == self.mascot_kind {
+            return;
+        }
+        self.mascot_kind = a.kind.clone();
+        self.mascot = a.profile.mascot_image_id.and_then(|id| Mascot::load(&a.kind, id, &mut io::stdout()));
     }
 
     /// Closes the request input, sending its request: an ask about the
@@ -692,7 +725,7 @@ impl App {
         // the agent's box: the request being typed, a reply or notice, or
         // its working line
         let content = Rect { x: area.x, y: area.y + 1, width: area.width, height: self.height as u16 };
-        if self.popup.as_ref().is_some_and(|(_, until)| until.is_some_and(|t| Instant::now() >= t)) {
+        if self.popup.as_ref().is_some_and(|(_, until, _)| until.is_some_and(|t| Instant::now() >= t)) {
             self.popup = None;
         }
         let profile = self.agent.as_ref().map(|a| a.profile.clone()).unwrap_or_else(|| crate::agent::Profile {
@@ -701,8 +734,10 @@ impl App {
             text: Color::Rgb(0xc8, 0xcc, 0xd4),
             glyph: "•".into(),
             working: "Working".into(),
+            mascot_image_id: None,
         });
         let text = Style::default().fg(profile.text);
+        self.mascot_next = None;
         if self.help {
             let look = crate::agent::Profile {
                 name: "Keybinds".into(),
@@ -710,6 +745,7 @@ impl App {
                 text: Color::Rgb(0xe0, 0xe2, 0xea),
                 glyph: String::new(),
                 working: String::new(),
+                mascot_image_id: None,
             };
             let keys = help_lines(&profile.name);
             let w = keys.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0) + 2;
@@ -722,7 +758,7 @@ impl App {
                     ])
                 })
                 .collect();
-            boxes::draw_at(f.buffer_mut(), content, Place::Center, &look, None, &lines, 30, Some(72));
+            boxes::draw_at(f.buffer_mut(), content, Place::Center, &look, None, &lines, 30, Some(72), None);
             return;
         }
         if let Some(fd) = &self.find {
@@ -735,10 +771,11 @@ impl App {
                 text: Color::Rgb(0xe0, 0xe2, 0xea),
                 glyph: String::new(),
                 working: String::new(),
+                mascot_image_id: None,
             };
             let lines: Vec<Line> =
                 lines.into_iter().map(|l| Line::from(Span::styled(l.to_string(), Style::default().fg(look.text)))).collect();
-            let (x, y, _) = boxes::draw_at(f.buffer_mut(), content, Place::TopRight, &look, Some(&count), &lines, 30, Some(30));
+            let (x, y, _) = boxes::draw_at(f.buffer_mut(), content, Place::TopRight, &look, Some(&count), &lines, 30, Some(30), None);
             self.cursor_at = Some(Position::new(x + col as u16, y + row as u16));
             f.set_cursor_position((x + col as u16, y + row as u16));
             return;
@@ -749,22 +786,28 @@ impl App {
             let (lines, (row, col)) = boxes::input_lines(&ask.text, ask.cursor, width);
             let lines: Vec<Line> = lines.into_iter().map(|l| Line::from(Span::styled(l, text))).collect();
             let place = ask.place.as_ref().map(|(p, _)| p.trim_start_matches("lines ").trim_start_matches("line ").to_string());
-            let (x, y, _) = boxes::draw(f.buffer_mut(), content, &profile, place.as_deref(), &lines, width);
+            let mascot = self.mascot_frame("ask", "idle");
+            let (x, y, _) = boxes::draw(f.buffer_mut(), content, &profile, place.as_deref(), &lines, width, mascot);
             self.cursor_at = Some(Position::new(x + col as u16, y + row as u16));
             f.set_cursor_position((x + col as u16, y + row as u16));
             return;
         }
-        if let Some((lines, _)) = &self.popup {
+        if let Some((lines, _, state)) = self.popup.clone() {
             let lines: Vec<Line> = lines.iter().map(|l| Line::from(Span::styled(l.clone(), text))).collect();
-            boxes::draw(f.buffer_mut(), content, &profile, None, &lines, 20);
-        } else if let Some(a) = self.agent.as_ref().filter(|a| a.working()) {
-            let secs = a.work_start.elapsed().as_secs();
+            let key = format!("popup {state} {}", lines.len());
+            let mascot = self.mascot_frame(&key, state);
+            boxes::draw(f.buffer_mut(), content, &profile, None, &lines, 20, mascot);
+        } else if let Some(start) = self.agent.as_ref().filter(|a| a.working()).map(|a| a.work_start) {
+            let secs = start.elapsed().as_secs();
             let time = if secs < 60 { format!("{secs}s") } else { format!("{}m {}s", secs / 60, secs % 60) };
             let line = Line::from(vec![
                 Span::styled(profile.glyph.clone(), Style::default().fg(profile.border)),
                 Span::styled(format!(" {} ({time})", profile.working), text),
             ]);
-            boxes::draw(f.buffer_mut(), content, &profile, None, &[line], 20);
+            let mascot = self.mascot_frame("working", "working");
+            boxes::draw(f.buffer_mut(), content, &profile, None, &[line], 20, mascot);
+        } else {
+            self.box_shown.0.clear();
         }
 
         // cursor
@@ -883,7 +926,7 @@ impl App {
         }
         let sup = m.contains(KeyModifiers::SUPER);
         // a reply shown until the next key goes with it; the key still acts
-        if matches!(self.popup, Some((_, None))) {
+        if matches!(self.popup, Some((_, None, _))) {
             self.popup = None;
         }
         let c = self.doc.cursor;
@@ -1126,7 +1169,7 @@ impl App {
         if self.doc.version != self.synced && self.last_edit.elapsed() >= AUTOSAVE {
             self.save_now();
         }
-        if self.popup.as_ref().is_some_and(|(_, until)| until.is_some_and(|t| Instant::now() >= t)) {
+        if self.popup.as_ref().is_some_and(|(_, until, _)| until.is_some_and(|t| Instant::now() >= t)) {
             self.popup = None;
         }
         // the draft is read again only when its size or time changed: the
@@ -1141,11 +1184,17 @@ impl App {
             }
             self.poll_reply();
         }
+        if self.agent.as_ref().is_some_and(|a| a.kind != self.mascot_kind) && self.mascot.is_some() {
+            self.load_mascot();
+        }
         if let Some(a) = self.agent.as_mut() {
             a.poll();
             let notices: Vec<_> = a.notices.drain(..).collect();
             for n in notices {
                 self.notice(&n.text, n.secs);
+                if let Some(p) = self.popup.as_mut() {
+                    p.2 = "fail";
+                }
             }
         }
     }
@@ -1190,7 +1239,7 @@ impl App {
         if self.doc.version != self.synced {
             at(self.last_edit + AUTOSAVE);
         }
-        if let Some((_, Some(until))) = &self.popup {
+        if let Some((_, Some(until), _)) = &self.popup {
             at(*until);
         }
         if let Some((_, shown)) = &self.toast {
@@ -1198,6 +1247,9 @@ impl App {
             if end > now {
                 at(end);
             }
+        }
+        if let Some(t) = self.mascot_next {
+            at(t);
         }
         if let Some(a) = &self.agent {
             if a.working() {
@@ -1245,6 +1297,7 @@ impl App {
             });
         }
         let _watcher = self.watch_files(tx.clone());
+        self.load_mascot();
         if let Some(a) = &self.agent {
             let tx = Mutex::new(tx.clone());
             a.set_waker(Arc::new(move || {

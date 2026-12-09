@@ -20,6 +20,8 @@ pub struct Profile {
     pub text: Color,
     pub glyph: String,
     pub working: String,
+    /// The first kitty image id of its mascot's sheets; none: no mascot
+    pub mascot_image_id: Option<u32>,
 }
 
 fn hex(s: Option<&str>, fallback: Color) -> Color {
@@ -46,6 +48,8 @@ fn profile(profiles: &Value, kind: &str) -> Profile {
         text: hex(s("text"), Color::Rgb(0xc8, 0xcc, 0xd4)),
         glyph: s("glyph").unwrap_or("•").to_string(),
         working: s("working").unwrap_or("Working").to_string(),
+        // a kind without a profile of its own has no mascot
+        mascot_image_id: profiles.get(kind).and_then(|p| p.get("mascot_image_id")).and_then(Value::as_u64).map(|v| v as u32),
     }
 }
 
