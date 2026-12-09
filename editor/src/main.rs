@@ -10,6 +10,7 @@ mod doc;
 mod extras;
 mod herdr;
 mod highlight;
+mod imaging;
 mod hook;
 mod layout;
 mod mascot;
@@ -32,6 +33,7 @@ const USAGE: &str = "usage:
   draft-editor open FILE        open the draft in a herdr pane beside the agent's; prints the pane's ID
   draft-editor FILE             edit the draft here
   draft-editor hook EVENT       the plugin's hook (prompt, tool, stop), its event on stdin
+  draft-editor extras …         download the optional extras (the agents' mascots, the services' icons); see draft-editor extras
   draft-editor --version";
 
 fn main() -> io::Result<()> {
@@ -59,6 +61,7 @@ fn main() -> io::Result<()> {
             }
             return Ok(());
         }
+        ["extras", ref rest @ ..] => std::process::exit(extras::command(rest)),
         ["--version"] => {
             println!("draft-editor {}", env!("CARGO_PKG_VERSION"));
             return Ok(());

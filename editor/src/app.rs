@@ -135,10 +135,10 @@ pub struct App {
     find_shown: Option<u64>,
     help: bool,
     /// The optional extras' checklist, while it's shown; the agent kind it
-    /// was last offered for; and the download under way
+    /// was last offered for; and setting them up, once it's begun
     extras: Option<Offer>,
     extras_for: Option<String>,
-    extras_rx: Option<Receiver<Result<(), String>>>,
+    extras_work: Option<Arc<Mutex<Work>>>,
     /// The offer to bring the editor up to the plugin's version, while it's
     /// shown, and the version last offered, so a no isn't asked again
     update: Option<Update>,
@@ -160,11 +160,27 @@ enum Update {
 }
 
 /// The optional extras offered: which are ticked, and the row the arrows
-/// are on
+/// are on; once they're being set up, when the box closes by itself after
+/// all went well
 struct Offer {
     items: Vec<Extra>,
     ticked: Vec<bool>,
     current: usize,
+    closes: Option<Instant>,
+}
+
+/// Setting up the ticked extras, in the background: the steps done of all of
+/// them, the one under way, and each extra's outcome
+#[derive(Default)]
+struct Work {
+    done: usize,
+    total: usize,
+    now: String,
+    current: Option<Extra>,
+    results: Vec<(Extra, Result<String, String>)>,
+    finished: bool,
+    /// The editor has taken the outcome in (the mascot and logo loaded again)
+    taken_in: bool,
 }
 
 /// A scroll gesture. Its direction settles once it's clear (a touchpad's
@@ -339,7 +355,7 @@ impl App {
             help: false,
             extras: None,
             extras_for: None,
-            extras_rx: None,
+            extras_work: None,
             update: None,
             update_for: None,
             relaunch: None,
@@ -348,7 +364,7 @@ impl App {
     }
 
     /// The destination's logo sent to the terminal as a 2-cell image: the
-    /// service's own icon in the data folder's icons/ (fetch-icons.sh), else
+    /// service's own icon in the data folder's icons/ (extras.rs), else
     /// the plugin's generic one
     fn load_logo(&mut self) {
         let name = self.name();
@@ -592,16 +608,13 @@ impl App {
     }
 
     /// Offers the optional extras not set up yet, once, for the agent in
-    /// its pane now; only where the skill's fetch scripts are at hand
+    /// its pane now
     fn offer_extras(&mut self) {
         let kind = self.agent.as_ref().map(|a| a.kind.clone()).unwrap_or_default();
-        if self.extras_for.as_deref() == Some(kind.as_str()) || self.extras.is_some() || self.extras_rx.is_some() || self.update.is_some() {
+        if self.extras_for.as_deref() == Some(kind.as_str()) || self.extras.is_some() || self.extras_work.is_some() || self.update.is_some() {
             return;
         }
         self.extras_for = Some(kind.clone());
-        if crate::extras::scripts_dir().is_none() {
-            return;
-        }
         let has_mascot = self.agent.as_ref().is_some_and(|a| a.profile.mascot_image_id.is_some());
         let data = crate::mascot::data_dir();
         let items = crate::extras::to_offer(&data, &kind, has_mascot);
@@ -609,11 +622,23 @@ impl App {
             return;
         }
         crate::extras::remember(&data, &kind, &items);
-        self.extras = Some(Offer { ticked: vec![true; items.len()], items, current: 0 });
+        self.extras = Some(Offer { ticked: vec![true; items.len()], items, current: 0, closes: None });
     }
 
     fn extras_key(&mut self, k: KeyEvent) {
         let Some(o) = self.extras.as_mut() else { return };
+        if let Some(w) = &self.extras_work {
+            // while they're set up the box shows how far; Esc hides it and
+            // the work goes on
+            let finished = w.lock().unwrap().finished;
+            if k.code == KeyCode::Esc || (finished && k.code == KeyCode::Enter) {
+                self.extras = None;
+                if finished {
+                    self.extras_work = None;
+                }
+            }
+            return;
+        }
         let n = o.items.len();
         match k.code {
             KeyCode::Up => o.current = (o.current + n - 1) % n,
@@ -621,47 +646,67 @@ impl App {
             KeyCode::Char(' ') => o.ticked[o.current] = !o.ticked[o.current],
             KeyCode::Esc => self.extras = None,
             KeyCode::Enter => {
-                let o = self.extras.take().unwrap();
                 let wanted: Vec<Extra> = o.items.iter().zip(&o.ticked).filter(|(_, t)| **t).map(|(e, _)| *e).collect();
                 if wanted.is_empty() {
+                    self.extras = None;
                     return;
                 }
-                self.fetch_extras(wanted);
+                self.set_up_extras(wanted);
             }
             _ => {}
         }
     }
 
-    /// Downloads the extras in the background; the draft stays editable
-    fn fetch_extras(&mut self, wanted: Vec<Extra>) {
-        let Some(scripts) = crate::extras::scripts_dir() else { return };
+    /// Sets up the extras in the background; the box shows how far
+    fn set_up_extras(&mut self, wanted: Vec<Extra>) {
         let kind = self.agent.as_ref().map(|a| a.kind.clone()).unwrap_or_default();
-        let (tx, rx) = channel();
-        self.extras_rx = Some(rx);
-        self.popup = Some((vec!["Downloading the extras…".into()], None, "working"));
+        let total = wanted.iter().map(|e| e.steps(&kind)).sum();
+        let work = Arc::new(Mutex::new(Work { total, ..Work::default() }));
+        self.extras_work = Some(work.clone());
         std::thread::spawn(move || {
-            let r = wanted.iter().try_for_each(|e| crate::extras::fetch(&scripts, *e, &kind));
-            let _ = tx.send(r);
+            let data = crate::extras::data();
+            for e in wanted {
+                work.lock().unwrap().current = Some(e);
+                let w = work.clone();
+                let r = crate::extras::set_up(&data, e, &kind, &crate::extras::download, &mut |now| {
+                    let mut w = w.lock().unwrap();
+                    w.done = (w.done + 1).min(w.total);
+                    w.now = now;
+                });
+                let mut w = work.lock().unwrap();
+                w.results.push((e, r));
+                w.current = None;
+            }
+            let mut w = work.lock().unwrap();
+            w.done = w.total;
+            w.finished = true;
         });
     }
 
-    /// The download's outcome, once it's in: the extras shown at once
+    /// Setting up the extras finished: they show at once, and the box closes
+    /// by itself shortly when all went well
     fn poll_extras(&mut self) {
-        let Some(r) = self.extras_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
-        self.extras_rx = None;
-        match r {
-            Ok(()) => {
-                self.mascot_kind.clear();
-                self.load_mascot();
-                self.load_logo();
-                self.notice("The extras are set up", 4);
+        if self.extras.as_ref().and_then(|o| o.closes).is_some_and(|t| Instant::now() >= t) {
+            self.extras = None;
+            self.extras_work = None;
+            return;
+        }
+        let Some(work) = self.extras_work.clone() else { return };
+        let ok = {
+            let mut w = work.lock().unwrap();
+            if !w.finished || w.taken_in {
+                return;
             }
-            Err(e) => {
-                self.notice(&format!("Couldn't set up the extras: {e}"), 12);
-                if let Some(p) = self.popup.as_mut() {
-                    p.2 = "fail";
-                }
-            }
+            w.taken_in = true;
+            w.results.iter().all(|(_, r)| r.is_ok())
+        };
+        self.mascot_kind.clear();
+        self.load_mascot();
+        self.load_logo();
+        match self.extras.as_mut() {
+            Some(o) if ok => o.closes = Some(Instant::now() + Duration::from_millis(1500)),
+            Some(_) => {}
+            None => self.extras_work = None,
         }
     }
 
@@ -1278,31 +1323,72 @@ impl App {
                 mascot_image_id: None,
             };
             let (white, dim) = (Style::default().fg(look.text), Style::default().fg(Color::Rgb(0x8a, 0x90, 0x9c)));
+            let (green, red) = (Style::default().fg(Color::Rgb(0x7f, 0xc9, 0x7f)), Style::default().fg(Color::Rgb(0xe0, 0x6c, 0x75)));
+            let key = Style::default().fg(look.border);
+            let hints = |h: &[(&str, &str)]| -> Line<'static> {
+                Line::from(h.iter().flat_map(|(k, d)| [Span::styled(k.to_string(), key), Span::styled(format!(" {d}   "), dim)]).collect::<Vec<_>>())
+            };
             let w = o.items.iter().map(|e| e.label(&profile.name).chars().count()).max().unwrap_or(0);
-            let mut lines = vec![
-                Line::from(Span::styled("Set up the extras?", white)),
-                Line::from(Span::styled("Downloaded onto this machine. You won't be asked again.", dim)),
-                Line::default(),
-            ];
-            for (i, e) in o.items.iter().enumerate() {
-                let (dot, dot_style, row) = if o.ticked[i] {
-                    ("●", Style::default().fg(Color::Rgb(0x7f, 0xc9, 0x7f)), white)
-                } else {
-                    ("○", white, dim)
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(if i == o.current { "› " } else { "  " }, Style::default().fg(look.border)),
-                    Span::styled(format!("{dot} "), dot_style),
-                    Span::styled(format!("{:<w$}", e.label(&profile.name)), row),
-                ]));
+            let mut lines = Vec::new();
+            match self.extras_work.as_ref().map(|w| w.lock().unwrap()) {
+                None => {
+                    lines.push(Line::from(Span::styled("Set up the extras?", white)));
+                    lines.push(Line::from(Span::styled("Downloaded onto this machine. You won't be asked again.", dim)));
+                    lines.push(Line::default());
+                    for (i, e) in o.items.iter().enumerate() {
+                        let (dot, dot_style, row) = if o.ticked[i] { ("●", green, white) } else { ("○", white, dim) };
+                        lines.push(Line::from(vec![
+                            Span::styled(if i == o.current { "› " } else { "  " }, key),
+                            Span::styled(format!("{dot} "), dot_style),
+                            Span::styled(format!("{:<w$}", e.label(&profile.name)), row),
+                        ]));
+                    }
+                    lines.push(Line::default());
+                    lines.push(hints(&[("↑↓", "move"), ("Space", "toggle"), ("Enter", "download"), ("Esc", "no thanks")]));
+                }
+                Some(work) => {
+                    let failed = work.results.iter().any(|(_, r)| r.is_err());
+                    let title = match (work.finished, failed) {
+                        (false, _) => "Setting up the extras…",
+                        (true, false) => "The extras are set up.",
+                        (true, true) => "Some extras couldn't be set up.",
+                    };
+                    lines.push(Line::from(Span::styled(title, white)));
+                    lines.push(Line::default());
+                    for (i, e) in o.items.iter().enumerate() {
+                        let label = Span::styled(format!("{:<w$}", e.label(&profile.name)), if o.ticked[i] { white } else { dim });
+                        let result = work.results.iter().find(|(r, _)| r == e).map(|(_, r)| r);
+                        let (mark, note) = match (o.ticked[i], result) {
+                            (false, _) => (Span::styled("–", dim), Span::styled("skipped", dim)),
+                            (true, Some(Ok(said))) => (Span::styled("✓", green), Span::styled(said.clone(), dim)),
+                            (true, Some(Err(why))) => (Span::styled("✗", red), Span::styled(why.clone(), red)),
+                            (true, None) if work.current == Some(*e) => (Span::styled("›", key), Span::styled(work.now.clone(), dim)),
+                            (true, None) => (Span::styled("·", dim), Span::styled("waiting", dim)),
+                        };
+                        lines.push(Line::from(vec![Span::raw("  "), mark, Span::raw(" "), label, Span::raw("  "), note]));
+                    }
+                    lines.push(Line::default());
+                    // the bar and its percentage on one row, however narrow
+                    // the pane
+                    let inner = (content.width as usize).saturating_sub(6).min(72);
+                    let width = inner.saturating_sub(5).clamp(4, 48);
+                    let (filled, pct) = match work.total {
+                        0 => (width, 100),
+                        t => (work.done * width / t, work.done * 100 / t),
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled("━".repeat(filled), key),
+                        Span::styled("━".repeat(width - filled), Style::default().fg(LINE)),
+                        Span::styled(format!(" {pct:>3}%"), dim),
+                    ]));
+                    lines.push(Line::default());
+                    lines.push(match (work.finished, failed) {
+                        (false, _) => hints(&[("Esc", "hide; it carries on")]),
+                        (true, false) => Line::from(Span::styled("Showing them now.", dim)),
+                        (true, true) => hints(&[("Enter", "close"), ("Esc", "close")]),
+                    });
+                }
             }
-            lines.push(Line::default());
-            let hint = |k: &str, d: &str| vec![Span::styled(k.to_string(), Style::default().fg(look.border)), Span::styled(format!(" {d}   "), dim)];
-            let hints: Vec<Span> = [("↑↓", "move"), ("Space", "toggle"), ("Enter", "download"), ("Esc", "no thanks")]
-                .iter()
-                .flat_map(|(k, d)| hint(k, d))
-                .collect();
-            lines.push(Line::from(hints));
             boxes::draw_at(f.buffer_mut(), content, Place::Center, &look, None, &lines, 30, Some(72), None);
             return;
         }
@@ -1897,6 +1983,7 @@ impl App {
     fn timed(&self) -> bool {
         self.popup.is_some()
             || matches!(self.update, Some(Update::Downloading { .. }))
+            || self.extras_work.is_some()
             || self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(5))
             || self.agent.as_ref().is_some_and(|a| a.working())
     }
@@ -1932,8 +2019,11 @@ impl App {
                 at(t);
             }
         }
-        if self.extras_rx.is_some() {
-            at(now + Duration::from_millis(200));
+        if self.extras_work.is_some() {
+            at(now + Duration::from_millis(100));
+        }
+        if let Some(t) = self.extras.as_ref().and_then(|o| o.closes) {
+            at(t);
         }
         if matches!(self.update, Some(Update::Downloading { .. })) {
             at(now + Duration::from_millis(100));
@@ -1975,6 +2065,7 @@ impl App {
             });
         }
         let _watcher = self.watch_files(tx.clone());
+        crate::extras::migrate(&crate::extras::data());
         self.load_logo();
         self.load_mascot();
         self.running = true;
@@ -2286,6 +2377,32 @@ mod tests {
     }
 
     #[test]
+    fn the_extras_box_shows_how_far_setting_them_up_is() {
+        let mut h = Harness::new("draft text", 100, 18);
+        h.app.extras = Some(Offer { items: vec![Extra::Mascot, Extra::Icons], ticked: vec![true, true], current: 0, closes: None });
+        let work = Arc::new(Mutex::new(Work { done: 3, total: 10, now: "working (140615-claude-code)".into(), current: Some(Extra::Mascot), ..Work::default() }));
+        h.app.extras_work = Some(work.clone());
+        let screen = h.frame().join("\n");
+        assert!(screen.contains("Setting up the extras…"), "{screen}");
+        assert!(screen.contains("› Agent's mascot on its box  working (140615-claude-code)"), "{screen}");
+        assert!(screen.contains("· The services' own icons    waiting"), "{screen}");
+        assert!(screen.contains("  30%"), "{screen}");
+        press(&mut h, KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(h.app.doc.lines[0], "draft text");
+        {
+            let mut w = work.lock().unwrap();
+            w.results = vec![(Extra::Mascot, Ok("4 states".into())), (Extra::Icons, Err("couldn't download any of them".into()))];
+            (w.done, w.finished, w.current) = (10, true, None);
+        }
+        let screen = h.frame().join("\n");
+        assert!(screen.contains("Some extras couldn't be set up."), "{screen}");
+        assert!(screen.contains("✓ Agent's mascot on its box  4 states") && screen.contains("✗ The services' own icons    couldn't download"), "{screen}");
+        assert!(screen.contains(" 100%"), "{screen}");
+        press(&mut h, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(h.app.extras.is_none() && h.app.extras_work.is_none(), "closed");
+    }
+
+    #[test]
     fn the_update_offer_asks_shows_the_download_and_goes_with_esc() {
         let mut h = Harness::new("draft text", 90, 16);
         h.app.update = Some(Update::Ask { version: "9.9.9".into(), rebuild: false });
@@ -2319,7 +2436,7 @@ mod tests {
     #[test]
     fn the_extras_checklist_ticks_with_space_and_goes_with_esc() {
         let mut h = Harness::new("draft text", 80, 16);
-        h.app.extras = Some(Offer { items: vec![Extra::Mascot, Extra::Icons], ticked: vec![true, true], current: 0 });
+        h.app.extras = Some(Offer { items: vec![Extra::Mascot, Extra::Icons], ticked: vec![true, true], current: 0, closes: None });
         let screen = h.frame().join("\n");
         assert!(screen.contains("Set up the extras?"), "{screen}");
         assert!(screen.contains("› ● Agent's mascot on its box") && screen.contains("  ● The services' own icons"), "{screen}");

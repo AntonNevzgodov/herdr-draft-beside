@@ -16,7 +16,7 @@ Everything below works the same for both; only these differ:
 | `<skill>`: this skill's folder | `${CLAUDE_SKILL_DIR}` | the folder holding this SKILL.md |
 | `<drafts>`: where drafts live | the session scratchpad | `${TMPDIR:-/tmp}/draft-beside` (create it first) |
 | Editing the draft | Read, then Edit or Write | read it, then `apply_patch` |
-| herdr, the network, the clipboard | as usual | blocked by the sandbox: run `scripts/draft-editor`, the `fetch-*.sh` scripts, `herdr`, `pbcopy` and `gh` with escalated permissions |
+| herdr, the network, the clipboard | as usual | blocked by the sandbox: run `scripts/draft-editor`, `herdr`, `pbcopy` and `gh` with escalated permissions |
 | `<kind>`: your agent kind | `claude` | `codex` |
 
 If `test "${HERDR_ENV:-}" = 1` fails (in Codex: if `herdr agent list`, run with escalated permissions, fails), you are not inside herdr: create the file anyway and tell the user to open it with `"<skill>/scripts/draft-editor" '<file>'`; requests from it won't reach you, so the user says "edited" in chat. Use the `herdr` skill, if you have it, for any pane work beyond the editor's.
@@ -48,7 +48,7 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 3. With several drafts open, say which pane holds which.
 4. The first time in a session, give the keys in one line: `Ctrl+Enter` = ask about the selection (or a note on the whole draft), `Ctrl+Shift+Enter` = note to you, `Ctrl+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes your edits, `Cmd+F` = find, `Ctrl+T` = rich / text mode (Markdown and Slack drafts), `Ctrl+Shift+?` = show keybinds.
 
-The editor offers its optional extras (your mascot, the services' own icons) once, in the pane itself, and downloads them there. If the user asks for them later: `"<skill>/scripts/fetch-icons.sh"` downloads the services' site icons onto this machine (`--remove` restores the generic ones), `"<skill>/scripts/fetch-mascot.sh" <kind>` your emoji from slackmojis.com (needs Python 3; `<kind> --remove` deletes it); say so and run it after a yes. Open drafts show either once reopened.
+The editor offers its optional extras (your mascot, the services' own icons) once, in the pane itself, and downloads them there. If the user asks for them later: `"<skill>/scripts/draft-editor" extras icons` downloads the services' site icons onto this machine (`--remove` restores the generic ones), `"<skill>/scripts/draft-editor" extras mascot <kind>` your emoji from slackmojis.com (`--remove` deletes it); say so and run it after a yes. Open drafts show either once reopened.
 
 Markdown drafts (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode, the text formatted in place (the editor's header says `markdown` or `mrkdwn`); `Ctrl+T` switches to text mode, the plain text, and back. The file doesn't change, and your edits show in either mode.
 

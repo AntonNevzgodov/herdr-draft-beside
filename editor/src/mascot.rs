@@ -5,7 +5,7 @@
 // name the image row and column it shows, so a sheet, its frames stacked one
 // cell row each, animates by changing the row alone, and redraws never
 // disturb the image. The sheets (mascot/<kind>/sheets.json in the data
-// folder) come from the skill's fetch-mascot.sh.
+// folder) are built by extras.rs.
 use base64::Engine;
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;

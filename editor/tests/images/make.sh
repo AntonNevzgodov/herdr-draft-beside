@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Writes the decoder fixtures and, next to each, ImageMagick's reading of it:
+# Writes the image fixtures (imaging.rs's tests) and, next to each,
+# ImageMagick's reading of it:
 # <name>.rgba, every frame's RGBA pixels one after the other (GIFs composited
 # the way they're shown), and for GIFs <name>.delays, each frame's delay in
 # 1/100 s. Needs ImageMagick; the tests themselves don't. Run it from

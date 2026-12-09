@@ -3,7 +3,7 @@
 # plugin's manifests, against a temporary data folder.
 # Each test is a function named test_<what it checks>, run in its own
 # subshell with a fresh temp dir in $T, and fails on its first unmet check.
-# Usage: tests/shell/run.sh [spec name, e.g. mascot]   (exit status non-zero on any failure)
+# Usage: tests/shell/run.sh [spec name, e.g. install]   (exit status non-zero on any failure)
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"

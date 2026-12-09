@@ -72,7 +72,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 - macOS for the email destination (`pbcopy`)
 - For the finishing steps: the agent's Slack, Linear and Notion connectors for those destinations, and the [GitHub CLI](https://cli.github.com) (`gh`) for GitHub
 - For rich mode's link and checkbox icons, the [Nerd Font](https://www.nerdfonts.com) symbols (Ghostty and kitty include them)
-- Optional: a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot; Python 3 to build the mascot (`python3`, or `python` where that is Python 3)
+- Optional: a terminal with kitty graphics Unicode placeholders (Ghostty, kitty) for destination logos and the mascot
 
 ## Install
 
@@ -139,19 +139,19 @@ Ask the agent to draft something together, for example "draft beside: a reply in
 
 The first draft downloads the editor into `~/.local/share/draft-beside/bin/<version>/` (under `$XDG_DATA_HOME` when it's set), outside the plugin's folder, whose contents Codex checks before it runs the plugin's hooks; a plugin update downloads its own version. A draft that's open across a plugin update notices the editor is another version than the plugin and offers to update it: Enter downloads the plugin's version, with a progress bar, and reopens the draft in it.
 
-The first draft also offers the optional extras that aren't set up yet, as a checklist over the draft with everything ticked: the agent's mascot and the services' own icons (see [Mascot](#mascot) and [Icons](#icons)). ↑/↓ and Space change the selection, Enter downloads the ticked ones and shows them at once, Esc goes on without them. Either way it doesn't ask again, except for the mascot of an agent you haven't drafted beside before.
+The first draft also offers the optional extras that aren't set up yet, as a checklist over the draft with everything ticked: the agent's mascot and the services' own icons (see [Mascot](#mascot) and [Icons](#icons)). ↑/↓ and Space change the selection, Enter downloads the ticked ones, with their progress in the checklist, and shows them at once; Esc goes on without them. Either way it doesn't ask again, except for the mascot of an agent you haven't drafted beside before.
 
 ## Icons
 
 The header shows a small icon for the draft's destination: generic ones drawn for this repo (`skills/draft-beside/assets/logos`: `slack.png`, `linear.png`, `gmail.png`, `github.png`, `commit.png`, `prompt.png`, `notion.png`, `text.png`). To use other images, put a PNG with the same name in `~/.local/share/draft-beside/icons/` (under `$XDG_DATA_HOME` when it's set). Being outside the plugin, it survives updates.
 
-For the services' own icons, run `skills/draft-beside/scripts/fetch-icons.sh`: it downloads Slack's, Linear's, Gmail's, GitHub's and Notion's site icons into that folder (`--force` refetches, `--remove` goes back to the generic icons). Or ask the agent to "use the real logos".
+For the services' own icons, run `skills/draft-beside/scripts/draft-editor extras icons`: it downloads Slack's, Linear's, Gmail's, GitHub's and Notion's site icons into that folder (`--force` downloads them again, `--remove` goes back to the generic icons). Or ask the agent to "use the real logos".
 
 ## Mascot
 
 The editor can show a small animated mascot on the agent's box, one per agent. No images ship with this repo; they live in `~/.local/share/draft-beside/mascot/<agent>/` (`claude/`, `codex/`; under `$XDG_DATA_HOME` when it's set), outside the plugin, so they survive updates.
 
-To use the agents' mascots, run `skills/draft-beside/scripts/fetch-mascot.sh` (or `fetch-mascot.sh claude`, `fetch-mascot.sh codex` for one): it downloads their emoji from [slackmojis.com](https://slackmojis.com) into that folder and builds the sprite sheets the editor shows (`--force` refetches, `--remove` deletes them). Or ask the agent to "set up the mascot".
+To use the agents' mascots, run `skills/draft-beside/scripts/draft-editor extras mascot` (or `… extras mascot claude`, `… extras mascot codex` for one): it downloads their emoji from [slackmojis.com](https://slackmojis.com) into that folder and builds the sprite sheets the editor shows (`--force` downloads them again, `--remove` deletes them). Or ask the agent to "set up the mascot".
 
 To use your own images instead, put one per state in `mascot/<agent>/src/` there, each a still PNG or an animated GIF:
 
@@ -160,31 +160,23 @@ To use your own images instead, put one per state in `mascot/<agent>/src/` there
 - `done`: a reply from the agent
 - `fail`: a send error or a pending approval
 
-Then run `skills/draft-beside/scripts/fetch-mascot.sh <agent> --build`. It writes a sprite sheet per state to `sheets/` and lists them in `sheets.json`, next to `src/`; the editor loads them on start. An animation keeps at most 64 frames.
+Then run `skills/draft-beside/scripts/draft-editor extras mascot <agent> --build`. It writes a sprite sheet per state to `sheets/` and lists them in `sheets.json`, next to `src/`; the editor loads them on start. An animation keeps at most 64 frames.
 
 ## Tests
 
-The editor has Rust tests: editing, selection and notes, the Markdown layout, scrolling (against recorded touchpad gestures), the agent's box, the messages it sends and the diffs beside them, opening a pane and finding the agent's (Codex's too), the extras checklist and the reply hook. The herdr ones run against a fake herdr (`tests/fake-herdr`); nothing reaches a real agent or pane.
+The editor has Rust tests: editing, selection and notes, the Markdown layout, scrolling (against recorded touchpad gestures), the agent's box, the messages it sends and the diffs beside them, opening a pane and finding the agent's (Codex's too), the extras checklist, downloading and building them, reading images (against ImageMagick's reading of the files in `editor/tests/images`, which `make.sh` there writes again; it needs ImageMagick, the tests don't), and the reply hook. The herdr ones run against a fake herdr (`tests/fake-herdr`); nothing reaches a real agent or pane.
 
 ```
 cd editor && cargo test
 ```
 
-The scripts have shell tests, against a temporary data folder: the mascot scripts, the editor's download, and the plugin manifests.
+The scripts have shell tests, against a temporary data folder: the editor's download, and the plugin manifests.
 
 ```
 tests/shell/run.sh
 ```
 
-`tests/shell/run.sh mascot` (or `install`, `manifest`) runs one spec. They need `jq` and Python 3. They print a PASS/FAIL line per test and exit non-zero on any failure.
-
-The mascot's image handling (`scripts/imaging.py`, reading PNG and GIF and the edits the build makes) has Python tests, on the standard library alone:
-
-```
-python3 -m unittest discover -s tests/python
-```
-
-They read the files in `tests/python/fixtures` and compare each with ImageMagick's reading of it, saved next to it; `tests/python/fixtures/make.sh` writes both again (it needs ImageMagick, the tests don't).
+`tests/shell/run.sh install` (or `manifest`) runs one spec. They need `jq`. They print a PASS/FAIL line per test and exit non-zero on any failure.
 
 ## Releases
 

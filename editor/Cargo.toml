@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 base64 = "0.23.1"
 diffy = "0.5.2"
+image = { version = "0.25.10", default-features = false, features = ["png", "gif", "ico", "jpeg", "webp"] }
 notify = "9.0.0"
 pulldown-cmark = "0.13.6"
 ratatui = "0.30.2"
