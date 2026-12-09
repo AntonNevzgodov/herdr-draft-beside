@@ -11,6 +11,7 @@ pub struct Flags {
     pub strike: bool,
     pub code: bool,
     pub link: bool,
+    pub mention: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -33,6 +34,38 @@ pub struct Marker {
     pub depth: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Callout {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+impl Callout {
+    fn parse(word: &str) -> Option<Self> {
+        Some(match word.to_ascii_uppercase().as_str() {
+            "NOTE" | "INFO" => Callout::Note,
+            "TIP" | "HINT" => Callout::Tip,
+            "IMPORTANT" => Callout::Important,
+            "WARNING" => Callout::Warning,
+            "CAUTION" | "DANGER" => Callout::Caution,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Callout::Note => "Note",
+            Callout::Tip => "Tip",
+            Callout::Important => "Important",
+            Callout::Warning => "Warning",
+            Callout::Caution => "Caution",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct LineInfo {
     pub kind: Kind,
@@ -46,6 +79,14 @@ pub struct LineInfo {
     pub heading_end: usize,
     pub hidden: Vec<Range<usize>>,
     pub styles: Vec<(Range<usize>, Flags)>,
+    /// Icons drawn before the byte they're at: a link's, an image's
+    pub icons: Vec<(usize, &'static str)>,
+    /// The callout this line belongs to, if its quote is one
+    pub callout: Option<Callout>,
+    /// On a callout's first line, its [!TYPE] marker with the spaces after
+    pub callout_marker: Option<Range<usize>>,
+    /// A code line's syntax colours (highlight.rs)
+    pub code_colors: Vec<(Range<usize>, (u8, u8, u8))>,
 }
 
 impl LineInfo {
@@ -62,6 +103,7 @@ impl LineInfo {
                 f.strike |= s.strike;
                 f.code |= s.code;
                 f.link |= s.link;
+                f.mention |= s.mention;
             }
         }
         f
@@ -70,7 +112,6 @@ impl LineInfo {
 
 #[derive(Clone, Debug)]
 pub struct Table {
-    pub head: usize,
     pub delim: usize,
     /// Each row's line and its cells' byte ranges, the header first
     pub rows: Vec<(usize, Vec<Range<usize>>)>,
@@ -85,7 +126,11 @@ struct Frame {
     range: Range<usize>,
     flags: Flags,
     children: Vec<Range<usize>>,
+    icon: Option<&'static str>,
 }
+
+pub const LINK_ICON: &str = "󰌹 ";
+pub const IMAGE_ICON: &str = "󰥶 ";
 
 pub fn analyze(lines: &[String]) -> Analysis {
     let text = lines.join("\n");
@@ -111,6 +156,7 @@ pub fn analyze(lines: &[String]) -> Analysis {
     let mut frames: Vec<Frame> = Vec::new();
     let mut hidden: Vec<Range<usize>> = Vec::new();
     let mut styles: Vec<(Range<usize>, Flags)> = Vec::new();
+    let mut icons: Vec<(usize, &'static str)> = Vec::new();
 
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     for (ev, r) in Parser::new_ext(&text, opts).into_offset_iter() {
@@ -165,7 +211,7 @@ pub fn analyze(lines: &[String]) -> Analysis {
                     Tag::Table(_) => {
                         let (head, _) = loc(r.start);
                         let idx = tables.len();
-                        tables.push(Table { head, delim: head + 1, rows: Vec::new() });
+                        tables.push(Table { delim: head + 1, rows: Vec::new() });
                         for info in infos.iter_mut().take(last_line(&r) + 1).skip(head) {
                             info.kind = Kind::Table(idx);
                         }
@@ -187,13 +233,21 @@ pub fn analyze(lines: &[String]) -> Analysis {
                             top.children.push(r.clone());
                         }
                         let mut flags = Flags::default();
+                        let mut icon = None;
                         match tag {
                             Tag::Emphasis => flags.italic = true,
                             Tag::Strong => flags.bold = true,
                             Tag::Strikethrough => flags.strike = true,
-                            _ => flags.link = true,
+                            Tag::Image { .. } => {
+                                flags.link = true;
+                                icon = Some(IMAGE_ICON);
+                            }
+                            _ => {
+                                flags.link = true;
+                                icon = Some(LINK_ICON);
+                            }
                         }
-                        frames.push(Frame { range: r.clone(), flags, children: Vec::new() });
+                        frames.push(Frame { range: r.clone(), flags, children: Vec::new(), icon });
                     }
                     _ => {}
                 }
@@ -212,6 +266,9 @@ pub fn analyze(lines: &[String]) -> Analysis {
                         }
                         if at < f.range.end {
                             hidden.push(at..f.range.end);
+                        }
+                        if let (Some(icon), Some(first)) = (f.icon, f.children.first()) {
+                            icons.push((first.start, icon));
                         }
                         styles.push((f.range, f.flags));
                     }
@@ -271,6 +328,10 @@ pub fn analyze(lines: &[String]) -> Analysis {
             info.quote += 1;
         }
     }
+    for (o, icon) in &icons {
+        let (l, c) = loc(*o);
+        infos[l].icons.push((c, icon));
+    }
     for (l, info) in infos.iter_mut().enumerate() {
         info.quote_end = quote_prefix(&lines[l], info.quote);
         if let Kind::Heading(_) = info.kind {
@@ -285,7 +346,64 @@ pub fn analyze(lines: &[String]) -> Analysis {
             }
         }
     }
+    // A quote whose first line is [!TYPE] is a callout
+    for r in &quotes {
+        let (l0, _) = loc(r.start);
+        let s = &lines[l0][infos[l0].quote_end..];
+        let lead = s.len() - s.trim_start().len();
+        let Some(rest) = s[lead..].strip_prefix("[!") else { continue };
+        let Some(close) = rest.find(']') else { continue };
+        let Some(kind) = Callout::parse(&rest[..close]) else { continue };
+        let start = infos[l0].quote_end + lead;
+        let mut end = start + 2 + close + 1;
+        end += lines[l0][end..].bytes().take_while(|b| *b == b' ').count();
+        infos[l0].callout_marker = Some(start..end);
+        for info in infos.iter_mut().take(last_line(r) + 1).skip(l0) {
+            info.callout = Some(kind);
+        }
+    }
+    for (l, info) in infos.iter_mut().enumerate() {
+        if !matches!(info.kind, Kind::Code | Kind::Fence(_)) {
+            mark_urls_and_mentions(&lines[l], info);
+        }
+    }
     Analysis { lines: infos, tables }
+}
+
+/// Bare URLs and @mentions, outside code and links
+fn mark_urls_and_mentions(line: &str, info: &mut LineInfo) {
+    let taken = |info: &LineInfo, at: usize| {
+        let f = info.flags_at(at);
+        f.code || f.link
+    };
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let rest = &line[i..];
+        let word_start = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+        if word_start && (rest.starts_with("https://") || rest.starts_with("http://")) && !taken(info, i) {
+            let mut end = i + rest.find(|c: char| c.is_whitespace() || c == '<' || c == '>').unwrap_or(rest.len());
+            while end > i && matches!(b[end - 1], b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"' | b')') {
+                end -= 1;
+            }
+            info.styles.push((i..end, Flags { link: true, ..Flags::default() }));
+            i = end.max(i + 1);
+            continue;
+        }
+        if b[i] == b'@' && word_start && i + 1 < b.len() && b[i + 1].is_ascii_alphabetic() && !taken(info, i) {
+            let mut end = i + 1;
+            while end < b.len() && (b[end].is_ascii_alphanumeric() || matches!(b[end], b'_' | b'.' | b'-')) {
+                end += 1;
+            }
+            while end > i + 1 && matches!(b[end - 1], b'.' | b'-') {
+                end -= 1;
+            }
+            info.styles.push((i..end, Flags { mention: true, ..Flags::default() }));
+            i = end;
+            continue;
+        }
+        i += line[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+    }
 }
 
 /// The byte where a line's first `depth` > markers (and the space after
@@ -329,4 +447,70 @@ fn parse_marker(s: &str) -> Option<(bool, usize)> {
         i += 1;
     }
     Some((ordered, i))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn an(lines: &[&str]) -> Analysis {
+        analyze(&lines.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_link_hides_its_brackets_and_url_and_gets_an_icon() {
+        let a = an(&["See [the doc](https://x.io/a) end"]);
+        let l = &a.lines[0];
+        assert!(l.is_hidden(4), "[");
+        assert!(!l.is_hidden(5), "the text");
+        assert!((12..29).all(|c| l.is_hidden(c)), "](url)");
+        assert_eq!(l.icons, vec![(5, LINK_ICON)]);
+    }
+
+    #[test]
+    fn a_code_span_hides_its_backticks() {
+        let l = &an(&["a `b` c"]).lines[0];
+        assert!(l.is_hidden(2) && l.is_hidden(4) && !l.is_hidden(3));
+        assert!(l.flags_at(3).code);
+    }
+
+    #[test]
+    fn a_heading_hides_its_hashes() {
+        let l = &an(&["## Title"]).lines[0];
+        assert_eq!(l.kind, Kind::Heading(2));
+        assert_eq!(l.heading_end, 3);
+    }
+
+    #[test]
+    fn a_nested_item_finds_its_marker_after_its_indent() {
+        let a = an(&["* a", "    - b"]);
+        let m = a.lines[1].marker.as_ref().expect("marker");
+        assert_eq!((m.start, m.end, m.depth), (4, 6, 2));
+    }
+
+    #[test]
+    fn a_quote_starting_with_a_type_is_a_callout() {
+        let a = an(&["> [!NOTE]", "> text", "", "plain"]);
+        assert_eq!(a.lines[0].callout_marker, Some(2..9));
+        assert_eq!(a.lines[1].callout, Some(Callout::Note));
+        assert_eq!(a.lines[3].callout, None);
+        assert_eq!(an(&["> [!nope]"]).lines[0].callout, None, "an unknown type is a plain quote");
+    }
+
+    #[test]
+    fn bare_urls_and_mentions_are_marked_outside_code() {
+        let l = &an(&["see https://x.io/a, @anton and `@not`"]).lines[0];
+        assert!(l.flags_at(4).link && l.flags_at(17).link && !l.flags_at(18).link, "the URL, not its comma");
+        assert!(l.flags_at(20).mention && l.flags_at(25).mention);
+        assert!(!l.flags_at(33).mention, "not inside code");
+    }
+
+    #[test]
+    fn a_table_records_its_rows_and_cells() {
+        let a = an(&["| a | b |", "|---|---|", "| c | d |"]);
+        let t = &a.tables[0];
+        assert_eq!(t.delim, 1);
+        assert_eq!(t.rows.iter().map(|r| (r.0, r.1.len())).collect::<Vec<_>>(), vec![(0, 2), (2, 2)]);
+        assert!(a.lines.iter().all(|l| l.kind == Kind::Table(0)));
+    }
 }

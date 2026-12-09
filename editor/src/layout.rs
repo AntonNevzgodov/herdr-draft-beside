@@ -2,7 +2,7 @@
 // it shows (None for decoration: bars, bullets, borders), so the cursor and
 // clicks map between the screen and the text. A line is laid out rendered,
 // or raw (the cursor's line), always wrapped by what it shows.
-use crate::md::{Analysis, Flags, Kind, LineInfo, Table};
+use crate::md::{Analysis, Callout, Flags, Kind, LineInfo, Table};
 use ratatui::style::{Color, Modifier, Style};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -16,6 +16,17 @@ const LINK: Color = Color::Rgb(0x7a, 0xa2, 0xf7);
 const CODE_FG: Color = Color::Rgb(0xe0, 0xaf, 0x68);
 const CODE_BG: Color = Color::Rgb(0x2a, 0x2d, 0x36);
 const BLOCK_BG: Color = Color::Rgb(0x23, 0x26, 0x2e);
+const MENTION: Color = Color::Rgb(0x87, 0xd7, 0xff);
+
+fn callout_look(c: Callout) -> (&'static str, Color) {
+    match c {
+        Callout::Note => ("󰋽 ", Color::Rgb(0x87, 0xaf, 0xd7)),
+        Callout::Tip => ("󰌶 ", Color::Rgb(0x8e, 0xc0, 0x7c)),
+        Callout::Important => ("󰅾 ", Color::Rgb(0xc4, 0xa7, 0xe7)),
+        Callout::Warning => ("󰀪 ", Color::Rgb(0xe0, 0xaf, 0x68)),
+        Callout::Caution => ("󰳦 ", Color::Rgb(0xff, 0x5f, 0x5f)),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Atom {
@@ -65,6 +76,9 @@ fn style_of(f: Flags) -> Style {
     if f.link {
         s = s.fg(LINK).add_modifier(Modifier::UNDERLINED);
     }
+    if f.mention {
+        s = s.fg(MENTION).add_modifier(Modifier::BOLD);
+    }
     if f.code {
         s = s.fg(CODE_FG).bg(CODE_BG);
     }
@@ -80,7 +94,17 @@ fn inline(text: &str, range: Range<usize>, info: &LineInfo, raw: bool, base: Sty
         if hidden && !raw {
             continue;
         }
+        if !raw {
+            for (at, icon) in &info.icons {
+                if *at == off {
+                    out.push(Atom::deco(icon, Style::default().fg(LINK)));
+                }
+            }
+        }
         let mut style = base.patch(style_of(info.flags_at(off)));
+        if let Some((_, (r, g, b))) = info.code_colors.iter().find(|(c, _)| c.contains(&off)) {
+            style = style.fg(Color::Rgb(*r, *g, *b));
+        }
         if hidden {
             style = style.fg(DIM).remove_modifier(Modifier::UNDERLINED);
         }
@@ -106,9 +130,14 @@ fn wrap(lead: Vec<Atom>, hanging: &[Atom], atoms: Vec<Atom>, width: usize, len: 
     let n = atoms.len();
     let mut i = 0;
     while i < n {
+        // a chunk of a word ends at a space, or after a - or / with more of
+        // the word after it, where a long path or URL may break
         let mut j = i;
         while j < n && !is_space(&atoms[j]) {
             j += 1;
+            if j < n && j - i > 1 && matches!(atoms[j - 1].sym.as_str(), "-" | "/") && !is_space(&atoms[j]) {
+                break;
+            }
         }
         let mut k = j;
         while k < n && is_space(&atoms[k]) {
@@ -176,7 +205,11 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
     let width = ctx.width.max(8);
     let len = text.len();
     let dim = Style::default().fg(DIM);
-    let bars: Vec<Atom> = (0..info.quote).map(|_| Atom::deco("▎ ", dim)).collect();
+    let bar = match info.callout {
+        Some(c) => Style::default().fg(callout_look(c).1),
+        None => dim,
+    };
+    let bars: Vec<Atom> = (0..info.quote).map(|_| Atom::deco("▎ ", bar)).collect();
 
     if raw {
         // As typed; wrapped rows hang under the text after a list marker or
@@ -254,6 +287,16 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
             // number), a task box, then the text
             let mut lead = bars.clone();
             let mut start = info.quote_end;
+            let mut base = Style::default();
+            if let (Some(c), Some(marker)) = (info.callout, &info.callout_marker) {
+                let (icon, color) = callout_look(c);
+                base = Style::default().fg(color).add_modifier(Modifier::BOLD);
+                lead.push(Atom::deco(icon, base));
+                start = marker.end;
+                if text[start..].trim().is_empty() {
+                    lead.push(Atom::deco(c.label(), base));
+                }
+            }
             if let Some(m) = &info.marker {
                 let indent = &text[info.quote_end..m.start];
                 if !indent.is_empty() {
@@ -285,7 +328,7 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
                     hanging.push(Atom::deco(&" ".repeat(indent.min(width / 2)), Style::default()));
                 }
             }
-            let atoms = inline(text, start..len, info, false, Style::default());
+            let atoms = inline(text, start..len, info, false, base);
             wrap(lead, &hanging, atoms, width, len)
         }
     }
@@ -470,5 +513,74 @@ pub fn hit(rows: &[Row], ri: usize, x: usize, len: usize) -> usize {
     match row.atoms.iter().rev().find(|a| a.src.is_some()) {
         Some(a) => (a.src.unwrap() + a.sym.len()).min(row.end),
         None => row.start,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::md::analyze;
+
+    fn rows_of(lines: &[&str], idx: usize, width: usize, raw: bool) -> Vec<Row> {
+        let lines: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+        let an = analyze(&lines);
+        line_rows(&Ctx { lines: &lines, an: &an, width }, idx, raw)
+    }
+
+    fn text(row: &Row) -> String {
+        row.atoms.iter().map(|a| a.sym.as_str()).collect::<String>().trim_end().to_string()
+    }
+
+    #[test]
+    fn a_line_wraps_by_what_it_shows_not_by_its_hidden_url() {
+        let line = "See [the doc](https://example.com/a/very/long/url/that/goes/on) and the end";
+        assert_eq!(rows_of(&[line], 0, 40, false).len(), 1);
+        assert!(rows_of(&[line], 0, 40, true).len() > 1, "raw, the URL takes room");
+        assert_eq!(text(&rows_of(&[line], 0, 40, false)[0]), "See 󰌹 the doc and the end");
+    }
+
+    #[test]
+    fn a_long_path_breaks_after_a_slash_or_dash() {
+        let rows = rows_of(&["go docs/customer-api-tokens/adr/x.md now"], 0, 20, false);
+        assert_eq!(text(&rows[0]), "go docs/customer-");
+        assert_eq!(text(&rows[1]), "api-tokens/adr/x.md");
+    }
+
+    #[test]
+    fn a_cursor_position_and_a_click_map_to_each_other() {
+        let line = "one two three four five six seven eight nine ten eleven twelve";
+        let rows = rows_of(&[line], 0, 16, true);
+        assert!(rows.len() > 3);
+        for (col, _) in line.match_indices(' ').map(|(i, s)| (i + 1, s)) {
+            let (ri, x) = cursor_xy(&rows, col);
+            assert_eq!(hit(&rows, ri, x, line.len()), col, "word at byte {col}");
+        }
+    }
+
+    #[test]
+    fn a_callout_shows_its_icon_and_label_not_its_marker() {
+        let rows = rows_of(&["> [!NOTE]", "> body"], 0, 40, false);
+        assert_eq!(text(&rows[0]), "▎ 󰋽 Note");
+    }
+
+    #[test]
+    fn a_table_cell_wraps_within_its_column_and_maps_clicks_back() {
+        let lines: Vec<String> = [
+            "| Term | Meaning |",
+            "|---|---|",
+            "| Gateway | The new service that every request goes through |",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let an = analyze(&lines);
+        let ctx = Ctx { lines: &lines, an: &an, width: 32 };
+        let all = table_rows(&ctx, &an.tables[0], None);
+        let body = &all[&2];
+        assert!(body.len() > 2, "the long cell wraps onto more rows");
+        assert!(text(&body[0]).starts_with("│ Gateway"));
+        let (ri, row) = body.iter().enumerate().find(|(_, r)| text(r).contains("every")).expect("a row with 'every'");
+        let x = text(row).find("every").map(|b| text(row)[..b].chars().count()).unwrap();
+        assert_eq!(hit(body, ri, x, lines[2].len()), lines[2].find("every").unwrap());
     }
 }

@@ -347,3 +347,69 @@ pub fn list_marker(s: &str) -> Option<(String, usize)> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(text: &str, line: usize, col: usize) -> Doc {
+        let mut d = Doc::new(text);
+        d.cursor = Pos::new(line, col);
+        d
+    }
+
+    #[test]
+    fn enter_continues_a_list_item_and_ends_an_empty_one() {
+        let mut d = doc("- one", 0, 5);
+        d.newline();
+        assert_eq!(d.lines, vec!["- one", "- "]);
+        d.newline();
+        assert_eq!(d.lines, vec!["- one", ""], "Enter on an empty item drops its marker");
+        let mut d = doc("  1. one", 0, 8);
+        d.newline();
+        assert_eq!(d.lines[1], "  2. ", "a numbered item counts on, indent kept");
+    }
+
+    #[test]
+    fn backspace_at_a_line_start_joins_it_to_the_one_before() {
+        let mut d = doc("ab\ncd", 1, 0);
+        d.backspace();
+        assert_eq!(d.lines, vec!["abcd"]);
+        assert_eq!(d.cursor, Pos::new(0, 2));
+    }
+
+    #[test]
+    fn typing_undoes_as_one_step() {
+        let mut d = doc("", 0, 0);
+        for c in ["a", "b", "c"] {
+            d.insert(c);
+        }
+        d.undo();
+        assert_eq!(d.lines, vec![""]);
+        d.redo();
+        assert_eq!(d.lines, vec!["abc"]);
+    }
+
+    #[test]
+    fn word_moves_skip_punctuation_and_spaces() {
+        let d = doc("one, two_three four", 0, 0);
+        assert_eq!(d.word_right(Pos::new(0, 0)), Pos::new(0, 3));
+        assert_eq!(d.word_right(Pos::new(0, 3)), Pos::new(0, 14));
+        assert_eq!(d.word_left(Pos::new(0, 14)), Pos::new(0, 5));
+    }
+
+    #[test]
+    fn a_selection_is_replaced_by_what_is_typed() {
+        let mut d = doc("hello world", 0, 0);
+        d.anchor = Some(Pos::new(0, 6));
+        d.cursor = Pos::new(0, 11);
+        d.insert("there");
+        assert_eq!(d.lines, vec!["hello there"]);
+    }
+
+    #[test]
+    fn the_text_keeps_its_trailing_newline() {
+        assert_eq!(Doc::new("a\nb\n").text(), "a\nb\n");
+        assert_eq!(Doc::new("a\nb").text(), "a\nb");
+    }
+}
