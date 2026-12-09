@@ -1238,6 +1238,23 @@ impl App {
                     self.doc.insert(&t);
                 }
             }
+            // what Ghostty sends on macOS for Option+←/→ (Shift: select)
+            KeyCode::Char('b' | 'B') if alt => {
+                let select = shift || k.code == KeyCode::Char('B');
+                let p = match self.doc.selection() {
+                    Some((a, _)) if !select => a,
+                    _ => self.doc.word_left(c),
+                };
+                self.move_to(p, select);
+            }
+            KeyCode::Char('f' | 'F') if alt => {
+                let select = shift || k.code == KeyCode::Char('F');
+                let p = match self.doc.selection() {
+                    Some((_, b)) if !select => b,
+                    _ => self.doc.word_right(c),
+                };
+                self.move_to(p, select);
+            }
             KeyCode::Char('a') if cmd => {
                 let last = self.doc.lines.len() - 1;
                 self.doc.anchor = Some(Pos::new(0, 0));
@@ -2004,6 +2021,24 @@ mod tests {
         press(&mut h, KeyCode::Right, KeyModifiers::NONE);
         press(&mut h, KeyCode::Backspace, KeyModifiers::SUPER);
         assert_eq!(h.app.doc.lines[1], "hree");
+    }
+
+    #[test]
+    fn option_arrows_as_ghostty_sends_them_move_and_select_by_word() {
+        let mut h = Harness::new("one two three", 40, 8);
+        h.app.doc.cursor = Pos::new(0, 13);
+        press(&mut h, KeyCode::Char('b'), KeyModifiers::ALT);
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 8), "Option+←");
+        press(&mut h, KeyCode::Char('B'), KeyModifiers::ALT | KeyModifiers::SHIFT);
+        assert_eq!(h.app.doc.selection(), Some((Pos::new(0, 4), Pos::new(0, 8))), "Shift+Option+←");
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::ALT);
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 8), "Option+→ on a selection: its end");
+        assert_eq!(h.app.doc.selection(), None);
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::ALT);
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 13), "Option+→: the next word's end");
+        assert_eq!(h.app.doc.lines, vec!["one two three"], "no letters typed");
+        press(&mut h, KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert_eq!(h.app.doc.selection(), Some((Pos::new(0, 0), Pos::new(0, 13))), "Ctrl+A selects all");
     }
 
     #[test]
