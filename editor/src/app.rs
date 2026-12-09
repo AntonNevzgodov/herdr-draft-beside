@@ -52,7 +52,7 @@ const SCROLL_STEP: usize = 1;
 
 pub struct App {
     doc: Doc,
-    path: PathBuf,
+    pub path: PathBuf,
     an: Analysis,
     an_version: u64,
     raw_mode: bool,
@@ -140,6 +140,21 @@ pub struct App {
     extras: Option<Offer>,
     extras_for: Option<String>,
     extras_rx: Option<Receiver<Result<(), String>>>,
+    /// The offer to bring the editor up to the plugin's version, while it's
+    /// shown, and the version last offered, so a no isn't asked again
+    update: Option<Update>,
+    update_for: Option<String>,
+    /// The editor to reopen the draft in, once the loop ends
+    pub relaunch: Option<PathBuf>,
+}
+
+/// The offer to update the editor to the plugin's version
+enum Update {
+    /// Asking; with a build of the plugin's checkout, which only a rebuild
+    /// brings up to date, telling
+    Ask { version: String, rebuild: bool },
+    Downloading { version: String, progress: Arc<Mutex<crate::update::Progress>>, rx: Receiver<Result<PathBuf, String>> },
+    Failed { version: String, error: String },
 }
 
 /// The optional extras offered: which are ticked, and the row the arrows
@@ -323,6 +338,9 @@ impl App {
             extras: None,
             extras_for: None,
             extras_rx: None,
+            update: None,
+            update_for: None,
+            relaunch: None,
         }
     }
 
@@ -513,11 +531,68 @@ impl App {
         self.update_note_marker();
     }
 
+    /// Offers to bring the editor up to the plugin's version when it's
+    /// another, once per version
+    fn check_version(&mut self) {
+        if self.update.is_some() {
+            return;
+        }
+        let Some(skill) = crate::update::skill_dir() else { return };
+        let Some(version) = crate::update::wanted(&skill) else { return };
+        if self.update_for.as_deref() == Some(version.as_str()) {
+            return;
+        }
+        self.update_for = Some(version.clone());
+        self.extras = None;
+        self.update = Some(Update::Ask { rebuild: crate::update::local_build(&skill).is_some(), version });
+    }
+
+    fn update_key(&mut self, k: KeyEvent) {
+        match (&self.update, k.code) {
+            (Some(Update::Downloading { .. }), _) => {}
+            (Some(Update::Ask { rebuild: true, .. }), KeyCode::Esc | KeyCode::Enter) => self.update = None,
+            (Some(Update::Ask { version, .. } | Update::Failed { version, .. }), KeyCode::Enter) => {
+                let version = version.clone();
+                let progress = Arc::new(Mutex::new(crate::update::Progress::default()));
+                let (tx, rx) = channel();
+                let (v, p) = (version.clone(), progress.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::update::download(&v, p));
+                });
+                self.update = Some(Update::Downloading { version, progress, rx });
+            }
+            (Some(_), KeyCode::Esc) => self.update = None,
+            _ => {}
+        }
+    }
+
+    /// A finished download: the draft reopens in the new editor
+    fn poll_update(&mut self) {
+        let Some(Update::Downloading { version, rx, .. }) = &self.update else { return };
+        let Ok(r) = rx.try_recv() else { return };
+        let version = version.clone();
+        match r {
+            Ok(editor) => {
+                self.update = None;
+                self.relaunch = Some(editor);
+                self.quit = true;
+            }
+            Err(error) => self.update = Some(Update::Failed { version, error }),
+        }
+    }
+
+    /// Stops following the agent, before the editor ends or reopens
+    pub fn stop_agent(&self) {
+        if let Some(a) = &self.agent {
+            a.stop();
+        }
+    }
+
     /// Offers the optional extras not set up yet, once, for the agent in
     /// its pane now; only where the skill's fetch scripts are at hand
     fn offer_extras(&mut self) {
         let kind = self.agent.as_ref().map(|a| a.kind.clone()).unwrap_or_default();
-        if self.extras_for.as_deref() == Some(kind.as_str()) || self.extras.is_some() || self.extras_rx.is_some() {
+        if self.extras_for.as_deref() == Some(kind.as_str()) || self.extras.is_some() || self.extras_rx.is_some() || self.update.is_some() {
             return;
         }
         self.extras_for = Some(kind.clone());
@@ -1137,6 +1212,59 @@ impl App {
         });
         let text = Style::default().fg(profile.text);
         self.mascot_next = None;
+        if let Some(u) = &self.update {
+            let look = crate::agent::Profile {
+                name: "Update".into(),
+                border: self.dest_color(),
+                text: Color::Rgb(0xe0, 0xe2, 0xea),
+                glyph: String::new(),
+                working: String::new(),
+                mascot_image_id: None,
+            };
+            let (white, dim) = (Style::default().fg(look.text), Style::default().fg(Color::Rgb(0x8a, 0x90, 0x9c)));
+            let key = Style::default().fg(look.border);
+            let hints = |h: &[(&str, &str)]| -> Line<'static> {
+                Line::from(h.iter().flat_map(|(k, d)| [Span::styled(k.to_string(), key), Span::styled(format!(" {d}   "), dim)]).collect::<Vec<_>>())
+            };
+            let have = crate::update::VERSION;
+            let mut lines = vec![];
+            match u {
+                Update::Ask { version, rebuild } => {
+                    lines.push(Line::from(Span::styled(format!("The editor is {have}, the plugin {version}."), white)));
+                    if *rebuild {
+                        lines.push(Line::from(Span::styled("Build it again: cargo build --release in editor/, then reopen the draft.", dim)));
+                        lines.push(Line::default());
+                        lines.push(hints(&[("Esc", "close")]));
+                    } else {
+                        lines.push(Line::from(Span::styled(format!("Update the editor to {version}? The draft reopens in it."), dim)));
+                        lines.push(Line::default());
+                        lines.push(hints(&[("Enter", "update"), ("Esc", "not now")]));
+                    }
+                }
+                Update::Downloading { version, progress, .. } => {
+                    let p = *progress.lock().unwrap();
+                    // the bar and its label on one row of the box, however
+                    // narrow the pane
+                    let inner = (content.width as usize).saturating_sub(6).min(72);
+                    let width = inner.saturating_sub(2 + crate::update::bar(p, 0).1.chars().count()).clamp(4, 36);
+                    let (filled, label) = crate::update::bar(p, width);
+                    lines.push(Line::from(Span::styled(format!("Downloading the editor {version}…"), white)));
+                    lines.push(Line::default());
+                    lines.push(Line::from(vec![
+                        Span::styled("━".repeat(filled), Style::default().fg(look.border)),
+                        Span::styled("━".repeat(width - filled), Style::default().fg(LINE)),
+                        Span::styled(format!("  {label}"), dim),
+                    ]));
+                }
+                Update::Failed { version, error } => {
+                    lines.push(Line::from(Span::styled(format!("Couldn't update the editor to {version}: {error}"), white)));
+                    lines.push(Line::default());
+                    lines.push(hints(&[("Enter", "try again"), ("Esc", "close")]));
+                }
+            }
+            boxes::draw_at(f.buffer_mut(), content, Place::Center, &look, None, &lines, 30, Some(72), None);
+            return;
+        }
         if let Some(o) = &self.extras {
             let look = crate::agent::Profile {
                 name: "Extras".into(),
@@ -1352,6 +1480,13 @@ impl App {
         let keep_goal = matches!(k.code, KeyCode::Up | KeyCode::Down);
         if self.help {
             self.help = false;
+            return;
+        }
+        if self.update.is_some() {
+            if k.code == KeyCode::Char('q') && ctrl {
+                self.quit = true;
+            }
+            self.update_key(k);
             return;
         }
         if self.extras.is_some() {
@@ -1708,6 +1843,9 @@ impl App {
                 self.poll_disk();
             }
             self.poll_reply();
+            if self.extras_for.is_some() {
+                self.check_version();
+            }
         }
         if self.agent.as_ref().is_some_and(|a| a.kind != self.mascot_kind) && !self.mascot_kind.is_empty() {
             self.load_mascot();
@@ -1716,6 +1854,7 @@ impl App {
             self.offer_extras();
         }
         self.poll_extras();
+        self.poll_update();
         if let Some(a) = self.agent.as_mut() {
             a.poll();
             let notices: Vec<_> = a.notices.drain(..).collect();
@@ -1754,6 +1893,7 @@ impl App {
     /// notice or reply about to close
     fn timed(&self) -> bool {
         self.popup.is_some()
+            || matches!(self.update, Some(Update::Downloading { .. }))
             || self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(5))
             || self.agent.as_ref().is_some_and(|a| a.working())
     }
@@ -1791,6 +1931,9 @@ impl App {
         }
         if self.extras_rx.is_some() {
             at(now + Duration::from_millis(200));
+        }
+        if matches!(self.update, Some(Update::Downloading { .. })) {
+            at(now + Duration::from_millis(100));
         }
         d
     }
@@ -1831,6 +1974,7 @@ impl App {
         let _watcher = self.watch_files(tx.clone());
         self.load_logo();
         self.load_mascot();
+        self.check_version();
         self.offer_extras();
         if let Some(a) = &self.agent {
             let tx = Mutex::new(tx.clone());
@@ -2135,6 +2279,37 @@ mod tests {
         assert!(!h.frame().join("\n").contains("› hi"));
         h.app.handle(key(KeyCode::Enter, KeyModifiers::CONTROL | KeyModifiers::SHIFT));
         assert_eq!(h.app.doc.lines[0], "⟦⟧one", "Ctrl+Shift+Enter: a note");
+    }
+
+    #[test]
+    fn the_update_offer_asks_shows_the_download_and_goes_with_esc() {
+        let mut h = Harness::new("draft text", 90, 16);
+        h.app.update = Some(Update::Ask { version: "9.9.9".into(), rebuild: false });
+        let screen = h.frame().join("\n");
+        assert!(screen.contains(&format!("The editor is {}, the plugin 9.9.9.", crate::update::VERSION)), "{screen}");
+        assert!(screen.contains("Update the editor to 9.9.9? The draft reopens in it."), "{screen}");
+        press(&mut h, KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(h.app.doc.lines[0], "draft text", "keys go to the offer, not the draft");
+        let progress = Arc::new(Mutex::new(crate::update::Progress { done: 1_300_000, total: Some(2_600_000) }));
+        let (_tx, rx) = channel();
+        h.app.update = Some(Update::Downloading { version: "9.9.9".into(), progress, rx });
+        let screen = h.frame().join("\n");
+        assert!(screen.contains("Downloading the editor 9.9.9…"), "{screen}");
+        assert!(screen.contains(&format!("{}{}   50%  1.3 / 2.6 MB", "━".repeat(18), "━".repeat(18))), "{screen}");
+        let mut narrow = Harness::new("draft text", 40, 16);
+        let (_tx2, rx2) = channel();
+        let half = Arc::new(Mutex::new(crate::update::Progress { done: 1_300_000, total: Some(2_600_000) }));
+        narrow.app.update = Some(Update::Downloading { version: "9.9.9".into(), progress: half, rx: rx2 });
+        let row = narrow.frame().into_iter().find(|r| r.contains("50%")).unwrap();
+        assert!(row.contains("━━━━ ") && row.contains("1.3 / 2.6 MB"), "the bar fits a narrow pane: {row}");
+        press(&mut h, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(h.app.update.is_some(), "a download isn't dropped");
+        h.app.update = Some(Update::Failed { version: "9.9.9".into(), error: "no release build of version 9.9.9 was found".into() });
+        assert!(h.frame().join("\n").contains("Couldn't update the editor to 9.9.9: no release build"));
+        press(&mut h, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(h.app.update.is_none());
+        h.app.update = Some(Update::Ask { version: "9.9.9".into(), rebuild: true });
+        assert!(h.frame().join("\n").contains("Build it again: cargo build --release in editor/"));
     }
 
     #[test]

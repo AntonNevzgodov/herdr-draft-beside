@@ -77,19 +77,9 @@ pub fn remember(data: &Path, kind: &str, extras: &[Extra]) {
     }
 }
 
-/// The skill's scripts folder: DRAFT_SKILL's (the skill's folder, which
-/// `draft-editor open` passes on), else the skill's in the plugin's
-/// repository the editor was built in
+/// The skill's scripts folder
 pub fn scripts_dir() -> Option<PathBuf> {
-    if let Some(skill) = std::env::var_os("DRAFT_SKILL").filter(|s| !s.is_empty()) {
-        let s = PathBuf::from(skill).join("scripts");
-        if s.join("fetch-mascot.sh").is_file() {
-            return Some(s);
-        }
-    }
-    let exe = std::env::current_exe().ok()?;
-    let real = fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
-    [exe, real].iter().flat_map(|p| p.ancestors()).map(|dir| dir.join("skills/draft-beside/scripts")).find(|s| s.join("fetch-mascot.sh").is_file())
+    crate::update::skill_dir().map(|s| s.join("scripts")).filter(|s| s.join("fetch-mascot.sh").is_file())
 }
 
 /// Downloads the extra; on failure, why, from the script's last words

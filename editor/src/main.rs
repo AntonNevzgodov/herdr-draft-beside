@@ -16,6 +16,7 @@ mod mascot;
 mod open;
 mod md;
 mod term;
+mod update;
 
 use ratatui::crossterm::cursor::SetCursorStyle;
 use ratatui::crossterm::event::{
@@ -91,9 +92,16 @@ fn main() -> io::Result<()> {
     let _ = execute!(stdout(), EnableBracketedPaste, SetCursorStyle::BlinkingBar);
     let _ = execute!(stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     let result = app.run(&mut terminal);
+    app.stop_agent();
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     let _ = stdout().write_all(b"\x1b[?1006l\x1b[?1002l\x1b[?1000l");
     let _ = execute!(stdout(), DisableBracketedPaste, SetCursorStyle::DefaultUserShape);
     ratatui::restore();
+    if let (Ok(()), Some(editor)) = (&result, &app.relaunch) {
+        // the updated editor takes over this process, the pane and the
+        // environment naming the agent with it
+        use std::os::unix::process::CommandExt;
+        return Err(std::process::Command::new(editor).arg(&app.path).exec());
+    }
     result
 }

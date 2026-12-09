@@ -10,7 +10,7 @@ The agent is whichever coding agent herdr recognises in the pane the draft was o
 
 - the draft file as its argument: `<dir>/<name>.md`, where `<name>` starts with the destination, one of the keys of `assets/destinations.json` (label, colour, icon and whether it is Markdown), for example `slack #general (release notes).md`
 - `DRAFT_AGENT_PANE`: the agent's herdr pane ID
-- `DRAFT_SKILL`: the skill's folder, for its scripts
+- `DRAFT_SKILL`: the skill's folder, for its scripts, and for the plugin's version (`.claude-plugin/plugin.json` two folders up): an editor of another version offers to download the plugin's and reopen the draft in it
 - `DRAFT_AGENT_KIND`: the agent's kind as herdr names it (`claude`, `codex`), empty when herdr didn't recognise one; watching the agent (below) reports any later change
 
 All paths below are relative to the skill folder (`skills/draft-beside/`) unless they name the draft's directory.

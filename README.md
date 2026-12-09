@@ -137,7 +137,7 @@ This also turns those keys off in your other Ghostty panes and windows, where Gh
 
 Ask the agent to draft something together, for example "draft beside: a reply in #general". In Claude Code you can also run `/draft-beside:draft-beside` (`/draft-beside` when installed as a plain skill); in Codex, `$draft-beside`. The agent creates the draft, opens it in an editor pane to its right, and you both start editing. Further drafts stack below the first one.
 
-The first draft downloads the editor into `~/.local/share/draft-beside/bin/<version>/` (under `$XDG_DATA_HOME` when it's set), outside the plugin's folder, whose contents Codex checks before it runs the plugin's hooks; a plugin update downloads its own version.
+The first draft downloads the editor into `~/.local/share/draft-beside/bin/<version>/` (under `$XDG_DATA_HOME` when it's set), outside the plugin's folder, whose contents Codex checks before it runs the plugin's hooks; a plugin update downloads its own version. A draft that's open across a plugin update notices the editor is another version than the plugin and offers to update it: Enter downloads the plugin's version, with a progress bar, and reopens the draft in it.
 
 The first draft also offers the optional extras that aren't set up yet, as a checklist over the draft with everything ticked: the agent's mascot and the services' own icons (see [Mascot](#mascot) and [Icons](#icons)). ↑/↓ and Space change the selection, Enter downloads the ticked ones and shows them at once, Esc goes on without them. Either way it doesn't ask again, except for the mascot of an agent you haven't drafted beside before.
 
