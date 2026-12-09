@@ -697,18 +697,25 @@ impl App {
         });
         let text = Style::default().fg(profile.text);
         if self.help {
+            let look = crate::agent::Profile {
+                name: "Keybinds".into(),
+                border: self.dest_color(),
+                text: Color::Rgb(0xe0, 0xe2, 0xea),
+                glyph: String::new(),
+                working: String::new(),
+            };
             let keys = help_lines(&profile.name);
             let w = keys.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0) + 2;
             let lines: Vec<Line> = keys
                 .iter()
                 .map(|(k, d)| {
                     Line::from(vec![
-                        Span::styled(format!("{k:<w$}"), Style::default().fg(profile.border)),
-                        Span::styled(d.clone(), text),
+                        Span::styled(format!("{k:<w$}"), Style::default().fg(look.border)),
+                        Span::styled(d.clone(), Style::default().fg(look.text)),
                     ])
                 })
                 .collect();
-            boxes::draw_at(f.buffer_mut(), content, Place::Center, &profile, Some("keybinds"), &lines, 30, Some(72));
+            boxes::draw_at(f.buffer_mut(), content, Place::Center, &look, None, &lines, 30, Some(72));
             return;
         }
         if let Some(fd) = &self.find {
@@ -1597,9 +1604,10 @@ mod tests {
     fn ctrl_shift_question_shows_the_keybinds_until_a_key() {
         let mut h = Harness::new("x", 90, 24);
         press(&mut h, KeyCode::Char('?'), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
-        assert!(h.frame().join("\n").contains("ask Agent about the selection"));
+        let screen = h.frame().join("\n");
+        assert!(screen.contains("╭ Keybinds ─") && screen.contains("ask Agent about the selection"), "{screen}");
         press(&mut h, KeyCode::Char('a'), KeyModifiers::NONE);
-        assert!(!h.frame().join("\n").contains("keybinds ·"), "closed");
+        assert!(!h.frame().join("\n").contains("╭ Keybinds"), "closed");
         assert_eq!(h.app.doc.lines[0], "x", "the closing key does nothing else");
     }
 
