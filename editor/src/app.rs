@@ -130,18 +130,78 @@ pub struct App {
     help: bool,
 }
 
-/// A scroll gesture: its sideways and up-down steps, the steps each way not
-/// yet applied (right and down positive), its settled direction (sideways
-/// or not), the code block its sideways steps are over, and its last step's
-/// time
+/// A scroll gesture. Its direction settles once it's clear (a touchpad's
+/// up-down scroll carries about as many stray sideways steps as up-down
+/// ones; a sideways swipe hardly any up-down), and switches when its latest
+/// steps clearly go the other way: a scroll right after a swipe, before the
+/// swipe's coasting has died down, is one gesture. Steps against its
+/// direction move nothing. The rules come from recorded gestures
+/// (tests/gestures.jsonl, made with the gesture-lab tool).
 struct Gesture {
     h: usize,
     v: usize,
     pending_h: isize,
     pending_v: isize,
     sideways: Option<bool>,
+    recent: std::collections::VecDeque<bool>,
+    /// The code block its sideways steps are over, and its last step's time
     block: Option<usize>,
     last: Instant,
+}
+
+impl Gesture {
+    fn new(now: Instant) -> Self {
+        Gesture {
+            h: 0,
+            v: 0,
+            pending_h: 0,
+            pending_v: 0,
+            sideways: None,
+            recent: std::collections::VecDeque::new(),
+            block: None,
+            last: now,
+        }
+    }
+
+    /// A step (sideways or not, and which way): the steps to apply now, as
+    /// sideways or not and how many which way
+    fn step(&mut self, sideways: bool, dir: isize) -> Option<(bool, isize)> {
+        self.recent.push_back(sideways);
+        if self.recent.len() > 5 {
+            self.recent.pop_front();
+        }
+        let Some(current) = self.sideways else {
+            // held until it's clear: sideways once it's three or more
+            // sideways steps and twice the up-down ones, up-down once those
+            // outnumber the sideways (a mouse wheel's first click)
+            if sideways {
+                self.h += 1;
+                self.pending_h += dir;
+            } else {
+                self.v += 1;
+                self.pending_v += dir;
+            }
+            let settled = if self.h >= 3 && self.h > 2 * self.v {
+                true
+            } else if self.v > self.h {
+                false
+            } else {
+                return None;
+            };
+            self.sideways = Some(settled);
+            let n = if settled { self.pending_h } else { self.pending_v };
+            return Some((settled, n));
+        };
+        let count = |n: usize, side: bool| self.recent.iter().rev().take(n).filter(|s| **s == side).count();
+        // switches: to up-down on two of the last three steps, to sideways on
+        // four of the last five
+        if current && count(3, false) >= 2 {
+            self.sideways = Some(false);
+        } else if !current && count(5, true) >= 4 {
+            self.sideways = Some(true);
+        }
+        (self.sideways == Some(sideways)).then_some((sideways, dir))
+    }
 }
 
 /// The scroll bar on screen: its column and first row, its height, the part
@@ -703,51 +763,27 @@ impl App {
 
     /// A wheel step: up-down steps scroll the draft (added up and applied
     /// once per batch of events), sideways ones the code block under the
-    /// pointer, as the gesture's settled direction allows
+    /// pointer, as the gesture's direction allows
     fn wheel_step(&mut self, sideways: bool, dir: isize, row: u16) {
-        let block = if sideways { self.block_at(row) } else { None };
-        // sideways steps away from a code block move nothing, and count
-        // for nothing
-        if sideways && block.is_none() {
-            return;
-        }
         let now = Instant::now();
-        let g = match self.gesture.take() {
+        let mut g = match self.gesture.take() {
             Some(g) if now.duration_since(g.last) < GESTURE_REST => g,
-            _ => Gesture { h: 0, v: 0, pending_h: 0, pending_v: 0, sideways: None, block: None, last: now },
+            _ => Gesture::new(now),
         };
-        let mut g = Gesture { last: now, ..g };
+        g.last = now;
         if sideways {
-            g.h += 1;
-            g.pending_h += dir;
-            g.block = block;
-        } else {
-            g.v += 1;
-            g.pending_v += dir;
-        }
-        // settled once it's clear: sideways when it's mostly sideways steps,
-        // up-down when those outnumber them (a mouse wheel's first click)
-        if g.sideways.is_none() {
-            if g.h >= 3 && g.h > 2 * g.v {
-                g.sideways = Some(true);
-            } else if g.v > g.h {
-                g.sideways = Some(false);
+            if let Some(b) = self.block_at(row) {
+                g.block = Some(b);
             }
         }
-        match g.sideways {
-            Some(true) => {
+        match g.step(sideways, dir) {
+            Some((true, n)) => {
                 if let Some(b) = g.block {
-                    let off = self.hscroll.get(&b).copied().unwrap_or(0) as isize + 2 * g.pending_h;
+                    let off = self.hscroll.get(&b).copied().unwrap_or(0) as isize + 2 * n;
                     self.set_hscroll(b, off.max(0) as usize);
                 }
-                g.pending_h = 0;
-                g.pending_v = 0;
             }
-            Some(false) => {
-                self.pending_scroll += g.pending_v * SCROLL_STEP as isize;
-                g.pending_h = 0;
-                g.pending_v = 0;
-            }
+            Some((false, n)) => self.pending_scroll += n * SCROLL_STEP as isize,
             None => {}
         }
         self.gesture = Some(g);
@@ -2139,6 +2175,48 @@ mod tests {
         h.frame();
         assert_ne!(h.app.top, top, "the draft scrolled");
         assert_eq!(h.app.hscroll[&0], off, "the block didn't move");
+    }
+
+    /// Recorded touchpad gestures, each labelled with what was meant
+    fn recorded() -> Vec<(bool, Vec<bool>)> {
+        include_str!("../tests/gestures.jsonl")
+            .lines()
+            .map(|l| {
+                let g: serde_json::Value = serde_json::from_str(l).unwrap();
+                let steps = g["steps"].as_array().unwrap().iter().map(|s| matches!(s["d"].as_str(), Some("L" | "R"))).collect();
+                (g["label"] == "h", steps)
+            })
+            .collect()
+    }
+
+    /// The steps a gesture moves, each sideways or not
+    fn replay(steps: &[bool]) -> Vec<Option<bool>> {
+        let mut g = Gesture::new(Instant::now());
+        steps.iter().map(|&s| g.step(s, 1).map(|(side, _)| side)).collect()
+    }
+
+    #[test]
+    fn recorded_gestures_move_only_the_way_they_were_meant() {
+        for (i, (meant, steps)) in recorded().iter().enumerate() {
+            let moved = replay(steps);
+            assert!(moved.iter().flatten().all(|s| s == meant), "gesture {i} moved the other way: {moved:?}");
+            assert!(moved.iter().any(|s| s.is_some()), "gesture {i} moved nothing");
+        }
+    }
+
+    #[test]
+    fn a_gesture_right_after_another_switches_its_way_within_a_few_steps() {
+        let all = recorded();
+        for (a, (meant_a, first)) in all.iter().enumerate() {
+            for (b, (meant_b, second)) in all.iter().enumerate() {
+                if meant_a == meant_b {
+                    continue;
+                }
+                let moved = replay(&[first.clone(), second.clone()].concat());
+                let k = moved[first.len()..].iter().position(|s| *s == Some(*meant_b));
+                assert!(k.is_some_and(|k| k <= 4), "gesture {b} straight after {a} stuck: {k:?}");
+            }
+        }
     }
 
     #[test]
