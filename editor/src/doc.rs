@@ -284,39 +284,87 @@ impl Doc {
         }
     }
 
+    /// A deletion of a..b that would cut into a note selects instead: the
+    /// range grown to hold its notes whole, so the next deletion takes the
+    /// whole note. Text within a note's brackets deletes as usual. True when
+    /// it selected.
+    fn select_if_cutting_note(&mut self, a: Pos, b: Pos) -> bool {
+        let bracket = '⟦'.len_utf8();
+        let (mut s, mut e) = (a, b);
+        let pairs = self.note_pairs();
+        loop {
+            let mut grew = false;
+            for &(o, c) in &pairs {
+                let end = Pos::new(c.line, c.col + bracket);
+                let touches = s < end && e > o;
+                let whole = s <= o && e >= end;
+                let within_text = s >= Pos::new(o.line, o.col + bracket) && e <= c;
+                if touches && !whole && !within_text {
+                    s = s.min(o);
+                    e = e.max(end);
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        if (s, e) == (a, b) {
+            return false;
+        }
+        self.anchor = Some(e);
+        self.cursor = s;
+        true
+    }
+
+    /// Deletes a..b as one step of this kind, or selects the notes it would
+    /// cut into
+    fn delete_range(&mut self, a: Pos, b: Pos, kind: EditKind) {
+        if a == b || self.select_if_cutting_note(a, b) {
+            return;
+        }
+        self.snapshot(kind);
+        self.remove(a, b);
+    }
+
+    /// Deletes the selection, if there's one
+    fn take_selection(&mut self, kind: EditKind) -> bool {
+        if self.selection().is_none() {
+            self.anchor = None;
+            return false;
+        }
+        self.snapshot(kind);
+        self.delete_selection()
+    }
+
     pub fn backspace(&mut self) {
-        self.snapshot(EditKind::Delete);
-        if self.delete_selection() {
+        if self.take_selection(EditKind::Delete) {
             return;
         }
         let Pos { line, col } = self.cursor;
         if col > 0 {
             let prev = self.prev_boundary(self.cursor);
-            self.remove(prev, Pos::new(line, col));
+            self.delete_range(prev, self.cursor, EditKind::Delete);
         } else if line > 0 {
             let at = Pos::new(line - 1, self.lines[line - 1].len());
-            self.remove(at, Pos::new(line, 0));
+            self.delete_range(at, self.cursor, EditKind::Delete);
         }
     }
 
     pub fn delete(&mut self) {
-        self.snapshot(EditKind::Delete);
-        if self.delete_selection() {
+        if self.take_selection(EditKind::Delete) {
             return;
         }
         let next = self.next_boundary(self.cursor);
-        if next != self.cursor {
-            self.remove(self.cursor, next);
-        }
+        self.delete_range(self.cursor, next, EditKind::Delete);
     }
 
     pub fn delete_word_back(&mut self) {
-        self.snapshot(EditKind::Other);
-        if self.delete_selection() {
+        if self.take_selection(EditKind::Other) {
             return;
         }
         let start = self.word_left(self.cursor);
-        self.remove(start, self.cursor);
+        self.delete_range(start, self.cursor, EditKind::Other);
     }
 
     /// Ctrl+Shift+Enter: an empty ⟦note⟧ with the cursor inside, or the
@@ -377,13 +425,12 @@ impl Doc {
 
     /// Cmd+Backspace: everything before the cursor on its line
     pub fn delete_to_line_start(&mut self) {
-        self.snapshot(EditKind::Other);
-        if self.delete_selection() {
+        if self.take_selection(EditKind::Other) {
             return;
         }
         let Pos { line, col } = self.cursor;
         if col > 0 {
-            self.remove(Pos::new(line, 0), Pos::new(line, col));
+            self.delete_range(Pos::new(line, 0), self.cursor, EditKind::Other);
         } else {
             self.backspace();
         }
@@ -592,26 +639,45 @@ mod tests {
     }
 
     #[test]
-    fn deleting_one_bracket_of_a_note_deletes_the_other() {
-        let mut d = doc("a ⟦fix this⟧ b", 0, "a ⟦fix this⟧".len());
+    fn a_deletion_reaching_a_note_selects_it_whole_then_deletes_it() {
+        let line = "a ⟦fix this⟧ b";
+        let open = line.find('⟦').unwrap();
+        let after = line.find('⟧').unwrap() + '⟧'.len_utf8();
+        // Backspace after the ⟧: the note selected, nothing deleted, no undo step
+        let mut d = doc(line, 0, after);
         d.backspace();
-        assert_eq!(d.lines[0], "a fix this b", "backspace over ⟧");
-        assert_eq!(d.cursor, Pos::new(0, "a fix this".len()));
+        assert_eq!(d.lines[0], line);
+        assert_eq!(d.selection(), Some((Pos::new(0, open), Pos::new(0, after))));
+        d.backspace();
+        assert_eq!(d.lines[0], "a  b", "the next one deletes the whole note");
         d.undo();
-        assert_eq!(d.lines[0], "a ⟦fix this⟧ b", "one undo step");
+        assert_eq!(d.lines[0], line, "one undo step back");
+        // Delete before the ⟦, and from just inside either bracket
+        for col in [open, open + '⟦'.len_utf8()] {
+            let mut d = doc(line, 0, col);
+            if col == open { d.delete() } else { d.backspace() }
+            assert_eq!(d.selection(), Some((Pos::new(0, open), Pos::new(0, after))), "at {col}");
+        }
+        // within its text, deleting works as usual
+        let mut d = doc(line, 0, open + '⟦'.len_utf8() + 3);
+        d.backspace();
+        assert_eq!(d.lines[0], "a ⟦fi this⟧ b");
+        // Cmd+Backspace from inside it would cut its ⟦ away: it selects the
+        // note too, with what it would have deleted
+        let mut d = doc(line, 0, open + '⟦'.len_utf8() + 3);
+        d.delete_to_line_start();
+        assert_eq!(d.selection(), Some((Pos::new(0, 0), Pos::new(0, after))));
+        assert_eq!(d.lines[0], line);
+        // one holding the whole note deletes it with the rest
+        let mut d = doc(line, 0, line.len());
+        d.delete_to_line_start();
+        assert_eq!(d.lines[0], "");
+        // across lines
         let mut d = doc("x ⟦one\ntwo⟧ y", 0, 2);
         d.delete();
-        assert_eq!(d.lines, vec!["x one", "two y"], "delete over ⟦, its ⟧ on the next line");
-        let mut d = doc("p ⟦n⟧ q ⟦m⟧", 0, 0);
-        d.anchor = Some(Pos::new(0, 0));
-        d.cursor = Pos::new(0, "p ⟦n".len());
-        d.backspace();
-        assert_eq!(d.lines[0], " q ⟦m⟧", "a selection with one bracket of a note");
-        let mut d = doc("a ⟦whole⟧ b", 0, 2);
-        d.anchor = Some(Pos::new(0, 2));
-        d.cursor = Pos::new(0, "a ⟦whole⟧".len());
-        d.backspace();
-        assert_eq!(d.lines[0], "a  b", "a whole note goes as it is");
+        assert_eq!(d.selection(), Some((Pos::new(0, 2), Pos::new(1, "two⟧".len()))));
+        d.delete();
+        assert_eq!(d.lines, vec!["x  y"]);
     }
 
     #[test]
