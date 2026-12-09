@@ -3,6 +3,7 @@
 use crate::agent::{reply_lines, reply_path, Agent};
 use crate::boxes::{self, Place};
 use crate::changes::changes;
+use crate::extras::Extra;
 use crate::mascot::Mascot;
 use crate::term::NoClear;
 use crate::doc::{Doc, Pos};
@@ -24,7 +25,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -133,6 +134,20 @@ pub struct App {
     last_search: String,
     find_shown: Option<u64>,
     help: bool,
+    /// The optional extras' checklist, while it's shown; the agent kind it
+    /// was last offered for (none before the editor runs, so tests never
+    /// see it); and the download under way
+    extras: Option<Offer>,
+    extras_for: Option<String>,
+    extras_rx: Option<Receiver<Result<(), String>>>,
+}
+
+/// The optional extras offered: which are ticked, and the row the arrows
+/// are on
+struct Offer {
+    items: Vec<Extra>,
+    ticked: Vec<bool>,
+    current: usize,
 }
 
 /// A scroll gesture. Its direction settles once it's clear (a touchpad's
@@ -305,6 +320,9 @@ impl App {
             last_search: String::new(),
             find_shown: None,
             help: false,
+            extras: None,
+            extras_for: None,
+            extras_rx: None,
         }
     }
 
@@ -493,6 +511,80 @@ impl App {
         self.mascot_kind = a.kind.clone();
         self.mascot = a.profile.mascot_image_id.and_then(|id| Mascot::load(&a.kind, id, &mut io::stdout()));
         self.update_note_marker();
+    }
+
+    /// Offers the optional extras not set up yet, once, for the agent in
+    /// its pane now; only where the skill's fetch scripts are at hand
+    fn offer_extras(&mut self) {
+        let kind = self.agent.as_ref().map(|a| a.kind.clone()).unwrap_or_default();
+        if self.extras_for.as_deref() == Some(kind.as_str()) || self.extras.is_some() || self.extras_rx.is_some() {
+            return;
+        }
+        self.extras_for = Some(kind.clone());
+        if crate::extras::scripts_dir().is_none() {
+            return;
+        }
+        let has_mascot = self.agent.as_ref().is_some_and(|a| a.profile.mascot_image_id.is_some());
+        let data = crate::mascot::data_dir();
+        let items = crate::extras::to_offer(&data, &kind, has_mascot);
+        if items.is_empty() {
+            return;
+        }
+        crate::extras::remember(&data, &kind, &items);
+        self.extras = Some(Offer { ticked: vec![true; items.len()], items, current: 0 });
+    }
+
+    fn extras_key(&mut self, k: KeyEvent) {
+        let Some(o) = self.extras.as_mut() else { return };
+        let n = o.items.len();
+        match k.code {
+            KeyCode::Up => o.current = (o.current + n - 1) % n,
+            KeyCode::Down => o.current = (o.current + 1) % n,
+            KeyCode::Char(' ') => o.ticked[o.current] = !o.ticked[o.current],
+            KeyCode::Esc => self.extras = None,
+            KeyCode::Enter => {
+                let o = self.extras.take().unwrap();
+                let wanted: Vec<Extra> = o.items.iter().zip(&o.ticked).filter(|(_, t)| **t).map(|(e, _)| *e).collect();
+                if wanted.is_empty() {
+                    return;
+                }
+                self.fetch_extras(wanted);
+            }
+            _ => {}
+        }
+    }
+
+    /// Downloads the extras in the background; the draft stays editable
+    fn fetch_extras(&mut self, wanted: Vec<Extra>) {
+        let Some(scripts) = crate::extras::scripts_dir() else { return };
+        let kind = self.agent.as_ref().map(|a| a.kind.clone()).unwrap_or_default();
+        let (tx, rx) = channel();
+        self.extras_rx = Some(rx);
+        self.popup = Some((vec!["Downloading the extras…".into()], None, "working"));
+        std::thread::spawn(move || {
+            let r = wanted.iter().try_for_each(|e| crate::extras::fetch(&scripts, *e, &kind));
+            let _ = tx.send(r);
+        });
+    }
+
+    /// The download's outcome, once it's in: the extras shown at once
+    fn poll_extras(&mut self) {
+        let Some(r) = self.extras_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.extras_rx = None;
+        match r {
+            Ok(()) => {
+                self.mascot_kind.clear();
+                self.load_mascot();
+                self.load_logo();
+                self.notice("The extras are set up", 4);
+            }
+            Err(e) => {
+                self.notice(&format!("Couldn't set up the extras: {e}"), 12);
+                if let Some(p) = self.popup.as_mut() {
+                    p.2 = "fail";
+                }
+            }
+        }
     }
 
     /// The marker before notes: the mascot's still idle frame, else the
@@ -1045,6 +1137,44 @@ impl App {
         });
         let text = Style::default().fg(profile.text);
         self.mascot_next = None;
+        if let Some(o) = &self.extras {
+            let look = crate::agent::Profile {
+                name: "Extras".into(),
+                border: self.dest_color(),
+                text: Color::Rgb(0xe0, 0xe2, 0xea),
+                glyph: String::new(),
+                working: String::new(),
+                mascot_image_id: None,
+            };
+            let (white, dim) = (Style::default().fg(look.text), Style::default().fg(Color::Rgb(0x8a, 0x90, 0x9c)));
+            let w = o.items.iter().map(|e| e.label(&profile.name).chars().count()).max().unwrap_or(0);
+            let mut lines = vec![
+                Line::from(Span::styled("Set up the extras?", white)),
+                Line::from(Span::styled("Downloaded onto this machine. You won't be asked again.", dim)),
+                Line::default(),
+            ];
+            for (i, e) in o.items.iter().enumerate() {
+                let (dot, dot_style, row) = if o.ticked[i] {
+                    ("●", Style::default().fg(Color::Rgb(0x7f, 0xc9, 0x7f)), white)
+                } else {
+                    ("○", white, dim)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(if i == o.current { "› " } else { "  " }, Style::default().fg(look.border)),
+                    Span::styled(format!("{dot} "), dot_style),
+                    Span::styled(format!("{:<w$}", e.label(&profile.name)), row),
+                ]));
+            }
+            lines.push(Line::default());
+            let hint = |k: &str, d: &str| vec![Span::styled(k.to_string(), Style::default().fg(look.border)), Span::styled(format!(" {d}   "), dim)];
+            let hints: Vec<Span> = [("↑↓", "move"), ("Space", "toggle"), ("Enter", "download"), ("Esc", "no thanks")]
+                .iter()
+                .flat_map(|(k, d)| hint(k, d))
+                .collect();
+            lines.push(Line::from(hints));
+            boxes::draw_at(f.buffer_mut(), content, Place::Center, &look, None, &lines, 30, Some(72), None);
+            return;
+        }
         if self.help {
             let look = crate::agent::Profile {
                 name: "Keybinds".into(),
@@ -1222,6 +1352,10 @@ impl App {
         let keep_goal = matches!(k.code, KeyCode::Up | KeyCode::Down);
         if self.help {
             self.help = false;
+            return;
+        }
+        if self.extras.is_some() {
+            self.extras_key(k);
             return;
         }
         if self.ask.is_some() {
@@ -1578,6 +1712,10 @@ impl App {
         if self.agent.as_ref().is_some_and(|a| a.kind != self.mascot_kind) && !self.mascot_kind.is_empty() {
             self.load_mascot();
         }
+        if self.extras_for.is_some() {
+            self.offer_extras();
+        }
+        self.poll_extras();
         if let Some(a) = self.agent.as_mut() {
             a.poll();
             let notices: Vec<_> = a.notices.drain(..).collect();
@@ -1651,6 +1789,9 @@ impl App {
                 at(t);
             }
         }
+        if self.extras_rx.is_some() {
+            at(now + Duration::from_millis(200));
+        }
         d
     }
 
@@ -1690,6 +1831,7 @@ impl App {
         let _watcher = self.watch_files(tx.clone());
         self.load_logo();
         self.load_mascot();
+        self.offer_extras();
         if let Some(a) = &self.agent {
             let tx = Mutex::new(tx.clone());
             a.set_waker(Arc::new(move || {
@@ -1989,10 +2131,25 @@ mod tests {
         let screen = h.frame().join("\n");
         assert!(screen.contains("› hi"), "the request box: {screen}");
         assert_eq!(h.app.doc.lines, vec!["one", "two"], "typing went to the box, not the draft");
-        h.app.handle(key(KeyCode::Esc, KeyModifiers::NONE));
+        press(&mut h, KeyCode::Esc, KeyModifiers::NONE);
         assert!(!h.frame().join("\n").contains("› hi"));
         h.app.handle(key(KeyCode::Enter, KeyModifiers::CONTROL | KeyModifiers::SHIFT));
         assert_eq!(h.app.doc.lines[0], "⟦⟧one", "Ctrl+Shift+Enter: a note");
+    }
+
+    #[test]
+    fn the_extras_checklist_ticks_with_space_and_goes_with_esc() {
+        let mut h = Harness::new("draft text", 80, 16);
+        h.app.extras = Some(Offer { items: vec![Extra::Mascot, Extra::Icons], ticked: vec![true, true], current: 0 });
+        let screen = h.frame().join("\n");
+        assert!(screen.contains("Set up the extras?"), "{screen}");
+        assert!(screen.contains("› ● Agent's mascot on its box") && screen.contains("  ● The services' own icons"), "{screen}");
+        press(&mut h, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut h, KeyCode::Char(' '), KeyModifiers::NONE);
+        assert!(h.frame().join("\n").contains("› ○ The services' own icons"));
+        assert_eq!(h.app.doc.lines[0], "draft text", "keys go to the checklist, not the draft");
+        press(&mut h, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(h.app.extras.is_none() && !h.frame().join("\n").contains("Set up the extras?"));
     }
 
     #[test]
