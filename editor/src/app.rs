@@ -793,20 +793,34 @@ impl App {
             }
         }
 
-        // footer
+        // footer: the keybinds hint first; on a narrow window the count
+        // goes, then the hint gets shorter
         let fy = area.y + area.height - 1;
+        let width = area.width as usize;
         let chars = self.doc.lines.iter().map(|l| l.chars().count() + 1).sum::<usize>().saturating_sub(1);
-        let state = if self.doc.version != self.synced { "editing" } else { "saved" };
-        let mut left = format!("─ {chars} chars · {state} ");
+        let hint = [" Ctrl+Shift+? Show keybinds ", " Ctrl+Shift+? keybinds "]
+            .into_iter()
+            .find(|h| width >= h.chars().count() + 4);
+        let mut count = format!(" {chars} chars ");
         if let Some((t, at)) = &self.toast {
             if at.elapsed() < Duration::from_secs(4) {
-                left = format!("─ {t} ");
+                count = format!(" {t} ");
             }
         }
-        let keys = " Ctrl+Shift+? keybinds ─";
-        let fill = (area.width as usize).saturating_sub(left.chars().count() + keys.chars().count());
-        let line = format!("{left}{}{keys}", "─".repeat(fill));
-        buf.set_stringn(area.x, fy, &line, area.width as usize, head);
+        let count_fits = width >= count.chars().count() + hint.map_or(0, |h| h.chars().count()) + 6;
+        let border = Style::default().fg(LINE);
+        let mut spans = vec![Span::styled("─", border)];
+        if count_fits {
+            spans.push(Span::styled(count, head));
+        }
+        let right_w = hint.map_or(0, |h| h.chars().count() + 1);
+        let used: usize = spans.iter().map(|s| s.width()).sum();
+        spans.push(Span::styled("─".repeat(width.saturating_sub(used + right_w)), border));
+        if let Some(h) = hint {
+            spans.push(Span::styled(h, head));
+            spans.push(Span::styled("─", border));
+        }
+        buf.set_line(area.x, fy, &Line::from(spans), area.width);
 
         // the agent's box: the request being typed, a reply or notice, or
         // its working line
@@ -1880,6 +1894,19 @@ mod tests {
         h.mouse(MouseEventKind::Down(MouseButton::Left), b.x, b.y);
         h.mouse(MouseEventKind::Up(MouseButton::Left), b.x, b.y);
         assert!(h.frame()[2].contains("line 1 "), "a click on the grey line jumps there");
+    }
+
+    #[test]
+    fn the_footer_drops_the_count_then_shortens_the_hint_as_the_window_narrows() {
+        let foot = |w: u16| {
+            let mut h = Harness::new("hello", w, 6);
+            h.frame()[5].trim_end().to_string()
+        };
+        assert_eq!(foot(60), format!("─ 5 chars {}─ Ctrl+Shift+? Show keybinds ─", "─".repeat(20)));
+        assert_eq!(foot(40), format!("─{}─ Ctrl+Shift+? Show keybinds ─", "─".repeat(9)), "no room for the count");
+        assert_eq!(foot(30), format!("─{}─ Ctrl+Shift+? keybinds ─", "─".repeat(4)), "the short hint");
+        assert_eq!(foot(20), format!("─ 5 chars {}", "─".repeat(10)), "no room for a hint: the count alone");
+        assert_eq!(foot(12), "─".repeat(12), "nothing fits but the line");
     }
 
     #[test]
