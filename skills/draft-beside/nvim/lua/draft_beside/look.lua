@@ -170,8 +170,8 @@ function M.setup(buf)
   for _, win in ipairs(d.wins()) do
     -- Line numbers only for docs; messages, comments and emails read as prose
     vim.wo[win].number = dest == 'linear-doc' or dest == 'notion'
-    -- Rich mode: a wrapped quote line's later rows hang under its text. By
-    -- the width of its > markers ('formatlistpat', set below); in Slack's
+    -- Rich mode: a wrapped quote or heading line's later rows hang under its
+    -- text, by the width 'formatlistpat' (set below) matches; in Slack's
     -- one-level quotes, by the bar and its space.
     local hang = require('draft_beside.rich').kind() == 'mrkdwn' and 'list:2' or 'list:-1'
     vim.wo[win].breakindentopt = rich and hang or ''
@@ -183,10 +183,11 @@ function M.setup(buf)
       if vim.bo.filetype ~= 'markdown' then
         vim.bo.filetype = 'markdown'
       end
-      -- A quote's > markers, so its wrapped rows hang under its text, clear
-      -- of the bar rich mode repeats on them. After the filetype, whose
-      -- ftplugin sets a pattern of its own.
-      vim.bo.formatlistpat = [[^\s*\(>\s*\)\+]]
+      -- Wrapped rows hang under the text, clear of the bar rich mode repeats
+      -- on them: a quote's by its > markers, a heading's by two characters
+      -- (its icon's width), matched after the #s rich mode hides. After the
+      -- filetype, whose ftplugin sets a pattern of its own.
+      vim.bo.formatlistpat = [[^\s*\(>\s*\)\+\|^#\{1,6}\s\+\zs\S\S]]
       pcall(vim.treesitter.start, buf, 'markdown')
       return
     end
@@ -270,6 +271,9 @@ function M.setup(buf)
     " Rich mode (render-markdown.nvim on treesitter's highlighting), in
     " colours apart from the agents' own
     hi @markup.heading cterm=bold gui=bold guifg=#e0e2ea
+    hi @markup.heading.4 cterm=NONE gui=NONE guifg=#c8ccd4
+    hi! link @markup.heading.5 @markup.heading.4
+    hi! link @markup.heading.6 @markup.heading.4
     hi @markup.strong cterm=bold gui=bold
     hi @markup.italic cterm=italic gui=italic
     hi @markup.strikethrough cterm=strikethrough gui=strikethrough
@@ -281,12 +285,12 @@ function M.setup(buf)
     hi @markup.list guifg=#b0b4bc
     hi @markup.quote guifg=#9a9fab cterm=italic gui=italic
     hi @punctuation.special guifg=#7a7f8a
-    hi RenderMarkdownH1 cterm=bold gui=bold guifg=#e0e2ea
-    hi RenderMarkdownH2 cterm=bold gui=bold guifg=#87afd7
+    hi! link RenderMarkdownH1 RenderMarkdownHeadingRule
+    hi! link RenderMarkdownH2 RenderMarkdownHeadingRule
     hi RenderMarkdownH3 cterm=bold gui=bold guifg=#8ec07c
-    hi RenderMarkdownH4 cterm=bold gui=bold guifg=#b0b4bc
-    hi RenderMarkdownH5 cterm=bold gui=bold guifg=#b0b4bc
-    hi RenderMarkdownH6 cterm=bold gui=bold guifg=#b0b4bc
+    hi RenderMarkdownH4 cterm=bold gui=bold guifg=#7a7f8e
+    hi! link RenderMarkdownH5 RenderMarkdownH4
+    hi! link RenderMarkdownH6 RenderMarkdownH4
     hi RenderMarkdownCode guibg=#23252c
     hi RenderMarkdownCodeInline guifg=#d7af87 guibg=#2a2c34
     hi RenderMarkdownCodeInfo guifg=#7a7f8a
@@ -294,6 +298,7 @@ function M.setup(buf)
     hi RenderMarkdownDash guifg=#87afd7
     hi RenderMarkdownQuote guifg=#5a5f6a
     hi RenderMarkdownLink guifg=#87afd7
+    hi RenderMarkdownHeadingRule guifg=#7a7f8e
     hi RenderMarkdownTableHead guifg=#7a7f8e
     hi RenderMarkdownTableRow guifg=#7a7f8e
     hi RenderMarkdownUnchecked guifg=#7a7f8a

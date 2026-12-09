@@ -71,10 +71,23 @@ local CONFIG = {
   yaml = { enabled = false },
   -- The draft window has no sign column; one would shift the text
   sign = { enabled = false },
+  -- Levels told apart by lines and weight, not colour alone: h1 and h2 in a
+  -- bar joined to a rule under them (heavy, thin), a bar before h3 and the
+  -- rest, h3 bold
   heading = {
-    icons = { '▍ ', '▍ ', '▍ ', '▍ ', '▍ ', '▍ ' },
+    icons = { '┃ ', '│ ', '▍ ', '▍ ', '▍ ', '▍ ' },
     position = 'inline',
+    -- The bar on every row of a wrapped heading; look.setup hangs those rows
+    -- under its text
+    repeat_linebreak = true,
     backgrounds = {},
+    border = { true, true, false },
+    -- A line of its own, keeping the blank line under the heading
+    border_virtual = true,
+    above = '',
+    below = { '━', '─' },
+    below_start = { '┗', '└', '' },
+    border_highlight = 'RenderMarkdownHeadingRule',
   },
   code = {
     width = 'block',

@@ -800,8 +800,11 @@ M.heading = {}
 ---@field border boolean|boolean[]
 ---@field border_virtual boolean
 ---@field border_prefix boolean
----@field above string
----@field below string
+---@field above string|string[] (draft-beside: a list per level, '' for none)
+---@field below string|string[] (draft-beside: a list per level, '' for none)
+---@field border_highlight? string|string[] (draft-beside)
+---@field below_start? string|string[] (draft-beside)
+---@field repeat_linebreak? boolean (draft-beside)
 ---@field show_underline boolean
 ---@field backgrounds string[]
 ---@field foregrounds string[]
@@ -969,8 +972,17 @@ function M.heading.schema()
         },
         border_virtual = { type = 'boolean' },
         border_prefix = { type = 'boolean' },
-        above = { type = 'string' },
-        below = { type = 'string' },
+        above = { union = { { list = { type = 'string' } }, { type = 'string' } } },
+        below = { union = { { list = { type = 'string' } }, { type = 'string' } } },
+        border_highlight = {
+            optional = true,
+            union = { { list = { type = 'string' } }, { type = 'string' } },
+        },
+        below_start = {
+            optional = true,
+            union = { { list = { type = 'string' } }, { type = 'string' } },
+        },
+        repeat_linebreak = { optional = true, type = 'boolean' },
         show_underline = { type = 'boolean' },
         backgrounds = { list = { type = 'string' } },
         foregrounds = { list = { type = 'string' } },

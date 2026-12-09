@@ -155,6 +155,15 @@ function Render:marker()
                 virt_text_pos = 'inline',
                 conceal = '',
             }, offset)
+            if added and self.config.repeat_linebreak then
+                -- the icon again at the same window column, which on the
+                -- first row it covers exactly, repeated on wrapped rows
+                self.marks:add(self.config, 'head_icon', node.start_row, node.start_col, {
+                    virt_text = { { icon, highlight } },
+                    virt_text_win_col = node.start_col,
+                    virt_text_repeat_linebreak = true,
+                })
+            end
             return added and str.width(icon) or width
         end
 
@@ -273,13 +282,24 @@ function Render:border(box, above)
         return
     end
 
+    local level = self.data.level
+    local icon = list.clamp(above and self.config.above or self.config.below, level)
+    if not icon or icon == '' then
+        return
+    end
+
     local fg = self.data.fg
     local bg = self.data.bg and colors.bg_as_fg(self.data.bg)
+        or list.clamp(self.config.border_highlight, level)
     local prefix = self.config.border_prefix and self.data.level or 0
     local width = self.data.width == 'block' and box.body or vim.o.columns
-    local icon = above and self.config.above or self.config.below
 
     local line = self:line():pad(self.node.start_col + box.margin)
+    local start = not above and list.clamp(self.config.below_start, level)
+    if start and start ~= '' then
+        line:text(start, bg)
+        width = width - str.width(start)
+    end
     line:rep(icon, box.padding, bg)
     line:rep(icon, prefix, fg)
     line:rep(icon, width - box.padding - prefix, bg)
