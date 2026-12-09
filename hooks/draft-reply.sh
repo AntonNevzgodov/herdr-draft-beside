@@ -4,6 +4,5 @@
 # (`draft-editor hook`). Without the editor installed no draft can be open,
 # so there's nothing to do.
 # Usage (from hooks.json): draft-reply.sh prompt|tool|stop, hook JSON on stdin
-editor="$(dirname "$0")/../skills/draft-beside/bin/draft-editor"
-[[ -x "$editor" ]] || exit 0
+editor="$("$(dirname "$0")/../skills/draft-beside/scripts/install.sh" --installed 2>/dev/null)" || exit 0
 exec "$editor" hook "${1:?usage: draft-reply.sh prompt|tool|stop}"

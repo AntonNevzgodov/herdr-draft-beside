@@ -45,7 +45,9 @@ python_cmd() {
 }
 
 build() {
-  "$python" "$skill/scripts/build-mascot.py" "$1"
+  # -B: no __pycache__ in the plugin's folder, whose contents Codex checks
+  # before it runs the plugin's hooks
+  "$python" -B "$skill/scripts/build-mascot.py" "$1"
 }
 
 # A downloaded image's extension from its first bytes: png, gif, or nothing

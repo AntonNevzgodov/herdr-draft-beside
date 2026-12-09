@@ -1,38 +1,44 @@
 #!/usr/bin/env bash
-# Puts the draft editor at bin/draft-editor in the skill's folder: this
-# plugin version's release build from GitHub, checked against its checksum.
-# In a checkout of the plugin's repository with a build of its own
-# (editor/target/release, `cargo build --release` in editor/), it links that
-# build instead.
+# Installs the draft editor and prints its path: this plugin version's
+# release build from GitHub, checked against its checksum, kept in the data
+# folder (~/.local/share/draft-beside/bin/<version>/, under $XDG_DATA_HOME
+# when it's set). Nothing is written into the plugin's own folder, whose
+# contents Codex checks before it runs the plugin's hooks. In a checkout of
+# the plugin's repository with a build of its own (editor/target/release,
+# `cargo build --release` in editor/), that build is the editor.
 #
-# Usage: install.sh            install it unless it's there
-#        install.sh --force    install it again
+# Usage: install.sh               install it unless it's there
+#        install.sh --force       download it again
+#        install.sh --installed   only print it, failing when it isn't there
 #
-# Needs curl, tar and shasum or sha256sum. Prints the editor's path.
+# Needs curl, tar and shasum or sha256sum.
 set -euo pipefail
 
 skill="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$skill/../.." && pwd)"
-bin="$skill/bin/draft-editor"
 # DRAFT_RELEASES stands in for the releases' download address (tests)
 releases="${DRAFT_RELEASES:-https://github.com/AntonNevzgodov/herdr-draft-beside/releases/download}"
-
-if [[ "${1:-}" != --force && -x "$bin" ]]; then
-  echo "$bin"
-  exit 0
-fi
-mkdir -p "$skill/bin"
+mode="${1:-}"
 
 local_build="$repo/editor/target/release/draft-editor"
 if [[ -x "$local_build" ]]; then
-  ln -sf "$local_build" "$bin"
-  echo "$bin"
+  echo "$local_build"
   exit 0
 fi
 
 version="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$repo/.claude-plugin/plugin.json" | head -1)"
 if [[ -z "$version" ]]; then
   echo "can't read the plugin's version from $repo/.claude-plugin/plugin.json" >&2
+  exit 1
+fi
+dir="${XDG_DATA_HOME:-$HOME/.local/share}/draft-beside/bin/$version"
+bin="$dir/draft-editor"
+
+if [[ "$mode" != --force && -x "$bin" ]]; then
+  echo "$bin"
+  exit 0
+fi
+if [[ "$mode" == --installed ]]; then
   exit 1
 fi
 
@@ -42,7 +48,7 @@ case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) target=x86_64-unknown-linux-musl ;;
   Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-musl ;;
   *)
-    echo "there's no release build for $(uname -sm); build it from source: cargo build --release in $repo/editor, then run this again" >&2
+    echo "there's no release build for $(uname -sm); build it from source: cargo build --release in $repo/editor" >&2
     exit 1
     ;;
 esac
@@ -62,6 +68,6 @@ if [[ -z "$want" || "$want" != "$got" ]]; then
 fi
 tar -xzf "$tmp/editor.tar.gz" -C "$tmp" draft-editor
 chmod +x "$tmp/draft-editor"
-rm -f "$bin"
-mv "$tmp/draft-editor" "$bin"
+mkdir -p "$dir"
+mv -f "$tmp/draft-editor" "$bin"
 echo "$bin"

@@ -67,7 +67,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 ## Requirements
 
 - Claude Code or Codex running in a herdr pane (tested with herdr 0.9.5 and Codex CLI 0.174)
-- macOS (Apple silicon or Intel) or Linux (x86_64 or arm64), where the first draft downloads the editor built for this plugin version from its GitHub release, checked against its checksum (`skills/draft-beside/scripts/install.sh`, with `curl`). Elsewhere, build it from source: `cargo build --release` in `editor/`, then run `install.sh`, which links that build
+- macOS (Apple silicon or Intel) or Linux (x86_64 or arm64), where the first draft downloads the editor built for this plugin version from its GitHub release, checked against its checksum, into `~/.local/share/draft-beside/bin/<version>/` (`skills/draft-beside/scripts/install.sh`, with `curl`). Elsewhere, build it from source in a checkout of this repository: `cargo build --release` in `editor/`; the plugin then uses that build
 - A terminal that passes Cmd and Option keys through to herdr (tested with [Ghostty](https://ghostty.org); see [Terminal setup](#terminal-setup))
 - macOS for the email destination (`pbcopy`)
 - For the finishing steps: the agent's Slack, Linear and Notion connectors for those destinations, and the [GitHub CLI](https://cli.github.com) (`gh`) for GitHub
@@ -109,7 +109,7 @@ To update later, `codex plugin marketplace upgrade herdr-draft-beside`, then `co
 Then, in Codex:
 
 - **Trust the plugin's hooks.** Codex runs a plugin's hooks only once you trust them, and asks again after every update. At start it says hooks need review: choose *Review hooks* (or type `/hooks`) and trust the three from `draft-beside@herdr-draft-beside` (`UserPromptSubmit`, `PostToolUse`, `Stop`).
-- **Approve the herdr commands.** Codex's sandbox blocks herdr's socket and the network, so Codex asks before it downloads the editor (`install.sh`), opens a draft pane (`draft-editor open`), or closes a pane. *Yes, and don't ask again* for `draft-editor open` saves the question next time.
+- **Approve the herdr commands.** Codex's sandbox blocks herdr's socket and the network, so Codex asks before it opens a draft pane (`scripts/draft-editor open`, which downloads the editor the first time), or closes a pane. *Yes, and don't ask again* for `scripts/draft-editor` saves the question next time.
 - **Which pane is Codex's.** By default Codex runs every session's commands in one shared background daemon, which keeps the herdr pane ID of whichever pane started it ([herdr#4649](https://github.com/herdrdev/herdr/issues/4649)), so `draft-editor open` can't go by that ID. It takes the Codex pane running `codex resume` for this session, else the one Codex pane at work in the session's directory. When several are at work there, the agent asks you for its pane ID. Nothing to set up for this. Optionally, to have the pane found exactly whatever else is running, turn the daemon off as herdr suggests, in `~/.codex/config.toml`:
 
   ```toml
@@ -137,7 +137,7 @@ This also turns those keys off in your other Ghostty panes and windows, where Gh
 
 Ask the agent to draft something together, for example "draft beside: a reply in #general". In Claude Code you can also run `/draft-beside:draft-beside` (`/draft-beside` when installed as a plain skill); in Codex, `$draft-beside`. The agent creates the draft, opens it in an editor pane to its right, and you both start editing. Further drafts stack below the first one.
 
-The first time, the agent downloads the editor before it opens the draft (`skills/draft-beside/bin/draft-editor`; a plugin update downloads its own version).
+The first draft downloads the editor into `~/.local/share/draft-beside/bin/<version>/` (under `$XDG_DATA_HOME` when it's set), outside the plugin's folder, whose contents Codex checks before it runs the plugin's hooks; a plugin update downloads its own version.
 
 The first draft also offers the optional extras that aren't set up yet, as a checklist over the draft with everything ticked: the agent's mascot and the services' own icons (see [Mascot](#mascot) and [Icons](#icons)). ↑/↓ and Space change the selection, Enter downloads the ticked ones and shows them at once, Esc goes on without them. Either way it doesn't ask again, except for the mascot of an agent you haven't drafted beside before.
 

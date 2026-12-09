@@ -48,6 +48,9 @@ pub struct Caller {
     pub pid: u32,
     /// The user's shell is zsh, with this ZDOTDIR (empty: none)
     pub zsh: Option<String>,
+    /// The skill's folder (DRAFT_SKILL, from scripts/draft-editor), passed
+    /// on to the editor for its scripts
+    pub skill: Option<String>,
 }
 
 impl Caller {
@@ -66,6 +69,7 @@ impl Caller {
             cwd,
             pid: std::process::id(),
             zsh,
+            skill: var("DRAFT_SKILL"),
         }
     }
 }
@@ -242,6 +246,9 @@ pub fn open(h: &Herdr, c: &Caller, file: &Path, editor: &Path, wait: Duration) -
         format!("DRAFT_AGENT_KIND={kind}"),
         format!("DRAFT_EDITOR={}", s(editor)),
     ];
+    if let Some(skill) = &c.skill {
+        env.push(format!("DRAFT_SKILL={skill}"));
+    }
     if let Some(own) = &c.zsh {
         let dir = zdotdir().map_err(|e| fail(1, format!("can't write the draft pane's zsh setup: {e}")))?;
         env.push(format!("ZDOTDIR={}", s(&dir)));
@@ -295,6 +302,7 @@ mod tests {
             cwd: PathBuf::from(cwd),
             pid: std::process::id(),
             zsh: None,
+            skill: Some("/plugin/skills/draft-beside".into()),
         }
     }
 
@@ -429,6 +437,7 @@ mod tests {
             "--env DRAFT_AGENT_PANE=w1:p1",
             "--env DRAFT_AGENT_KIND=claude",
             "--env DRAFT_EDITOR=/bin/draft-editor",
+            "--env DRAFT_SKILL=/plugin/skills/draft-beside",
         ] {
             assert!(split.contains(part), "{part} in {split}");
         }

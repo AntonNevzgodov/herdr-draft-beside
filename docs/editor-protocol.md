@@ -6,10 +6,11 @@ The agent is whichever coding agent herdr recognises in the pane the draft was o
 
 ## Start-up
 
-`draft-editor open <file>` (run by the agent) opens a herdr pane beside the agent's and starts the editor in it in place of the pane's shell, so quitting the editor closes the pane. Once, the editor offers a checklist of the optional extras (the agent's mascot, offered once per agent, and the service icons) and downloads the ticked ones itself with `scripts/fetch-mascot.sh` and `scripts/fetch-icons.sh`. The editor gets:
+`scripts/draft-editor open <file>` (run by the agent) opens a herdr pane beside the agent's and starts the editor in it in place of the pane's shell, so quitting the editor closes the pane. Once, the editor offers a checklist of the optional extras (the agent's mascot, offered once per agent, and the service icons) and downloads the ticked ones itself with `scripts/fetch-mascot.sh` and `scripts/fetch-icons.sh`. The editor gets:
 
 - the draft file as its argument: `<dir>/<name>.md`, where `<name>` starts with the destination, one of the keys of `assets/destinations.json` (label, colour, icon and whether it is Markdown), for example `slack #general (release notes).md`
 - `DRAFT_AGENT_PANE`: the agent's herdr pane ID
+- `DRAFT_SKILL`: the skill's folder, for its scripts
 - `DRAFT_AGENT_KIND`: the agent's kind as herdr names it (`claude`, `codex`), empty when herdr didn't recognise one; watching the agent (below) reports any later change
 
 All paths below are relative to the skill folder (`skills/draft-beside/`) unless they name the draft's directory.

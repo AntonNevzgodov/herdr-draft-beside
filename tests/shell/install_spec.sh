@@ -1,6 +1,7 @@
-# scripts/install.sh: puts the editor at the skill's bin/draft-editor, the
-# release build of the plugin's version, checked against its checksum, or a
-# checkout's own build.
+# scripts/install.sh: installs the editor in the data folder, the release
+# build of the plugin's version, checked against its checksum, never in the
+# plugin's own folder; a checkout's own build is the editor as it is.
+# scripts/draft-editor runs it, installing it first.
 
 # A copy of the plugin at version 1.2.3 in $T/plugin, and a release of it in
 # $T/releases whose editor prints "editor <tag>"
@@ -8,7 +9,7 @@ setup() {
   local tag="${1:-v1.2.3}" target
   mkdir -p "$T/plugin/.claude-plugin" "$T/plugin/skills/draft-beside/scripts"
   printf '{\n  "name": "draft-beside",\n  "version": "1.2.3"\n}\n' >"$T/plugin/.claude-plugin/plugin.json"
-  cp "$SKILL/scripts/install.sh" "$T/plugin/skills/draft-beside/scripts/"
+  cp "$SKILL/scripts/install.sh" "$SKILL/scripts/draft-editor" "$T/plugin/skills/draft-beside/scripts/"
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) target=aarch64-apple-darwin ;;
     Darwin-x86_64) target=x86_64-apple-darwin ;;
@@ -21,26 +22,39 @@ setup() {
   asset="$T/releases/$tag/draft-editor-$target.tar.gz"
   tar -czf "$asset" -C "$T/build" draft-editor
   (shasum -a 256 "$asset" 2>/dev/null || sha256sum "$asset") | awk '{print $1 "  draft-editor-'"$target"'.tar.gz"}' >"$asset.sha256"
+  sleep 1
+  touch "$T/set-up"
 }
 
 install() {
   DRAFT_RELEASES="file://$T/releases" "$T/plugin/skills/draft-beside/scripts/install.sh" "$@"
 }
 
-test_the_release_of_the_plugins_version_is_installed() {
+installed="$T/data/draft-beside/bin/1.2.3/draft-editor"
+
+test_the_release_of_the_plugins_version_is_installed_in_the_data_folder() {
   setup
-  eq "$T/plugin/skills/draft-beside/bin/draft-editor" "$(install)" "printed path"
-  eq "editor v1.2.3" "$("$T/plugin/skills/draft-beside/bin/draft-editor")" "installed editor"
+  eq "$installed" "$(install)" "printed path"
+  eq "editor v1.2.3" "$("$installed")" "installed editor"
+  eq "" "$(cd "$T/plugin" && find . -newer "$T/set-up")" "files written into the plugin"
+}
+
+test_installed_only_prints_an_editor_already_there() {
+  setup
+  install --installed
+  eq 1 $? "exit code before it's installed"
+  install >/dev/null
+  eq "$installed" "$(install --installed)" "once installed"
 }
 
 test_an_installed_editor_is_kept_unless_forced() {
   setup
   install >/dev/null
-  printf '#!/bin/sh\necho mine\n' >"$T/plugin/skills/draft-beside/bin/draft-editor"
+  printf '#!/bin/sh\necho mine\n' >"$installed"
   install >/dev/null
-  eq mine "$("$T/plugin/skills/draft-beside/bin/draft-editor")" "kept"
+  eq mine "$("$installed")" "kept"
   install --force >/dev/null
-  eq "editor v1.2.3" "$("$T/plugin/skills/draft-beside/bin/draft-editor")" "forced"
+  eq "editor v1.2.3" "$("$installed")" "forced"
 }
 
 test_a_download_not_matching_its_checksum_is_refused() {
@@ -50,7 +64,7 @@ test_a_download_not_matching_its_checksum_is_refused() {
   err="$(install 2>&1)"
   eq 1 $? "exit code"
   has "doesn't match its checksum" "$err" "message"
-  [[ ! -e "$T/plugin/skills/draft-beside/bin/draft-editor" ]] || { echo "installed anyway"; exit 1; }
+  [[ ! -e "$installed" ]] || { echo "installed anyway"; exit 1; }
 }
 
 test_a_missing_release_fails_with_its_address() {
@@ -61,11 +75,20 @@ test_a_missing_release_fails_with_its_address() {
   has "couldn't download file://$T/releases/v1.2.3/" "$err" "message"
 }
 
-test_a_checkouts_own_build_is_linked() {
+test_a_checkouts_own_build_is_the_editor() {
   setup
   mkdir -p "$T/plugin/editor/target/release"
   printf '#!/bin/sh\necho local\n' >"$T/plugin/editor/target/release/draft-editor"
   chmod +x "$T/plugin/editor/target/release/draft-editor"
-  install >/dev/null
-  eq local "$("$T/plugin/skills/draft-beside/bin/draft-editor")" "linked build"
+  eq "$T/plugin/editor/target/release/draft-editor" "$(install)" "printed path"
+  [[ ! -e "$installed" ]] || { echo "installed anyway"; exit 1; }
+}
+
+test_the_wrapper_installs_then_runs_the_editor_with_the_skills_folder() {
+  setup
+  printf '#!/bin/sh\necho "$DRAFT_SKILL $*"\n' >"$T/build/draft-editor"
+  tar -czf "$asset" -C "$T/build" draft-editor
+  (shasum -a 256 "$asset" 2>/dev/null || sha256sum "$asset") | awk '{print $1}' >"$asset.sha256"
+  eq "$T/plugin/skills/draft-beside open x.md" \
+    "$(DRAFT_RELEASES="file://$T/releases" "$T/plugin/skills/draft-beside/scripts/draft-editor" open x.md)" "run"
 }

@@ -16,10 +16,10 @@ Everything below works the same for both; only these differ:
 | `<skill>`: this skill's folder | `${CLAUDE_SKILL_DIR}` | the folder holding this SKILL.md |
 | `<drafts>`: where drafts live | the session scratchpad | `${TMPDIR:-/tmp}/draft-beside` (create it first) |
 | Editing the draft | Read, then Edit or Write | read it, then `apply_patch` |
-| herdr, the network, the clipboard | as usual | blocked by the sandbox: run `draft-editor open`, `install.sh`, the `fetch-*.sh` scripts, `herdr`, `pbcopy` and `gh` with escalated permissions |
+| herdr, the network, the clipboard | as usual | blocked by the sandbox: run `scripts/draft-editor`, the `fetch-*.sh` scripts, `herdr`, `pbcopy` and `gh` with escalated permissions |
 | `<kind>`: your agent kind | `claude` | `codex` |
 
-If `test "${HERDR_ENV:-}" = 1` fails (in Codex: if `herdr agent list`, run with escalated permissions, fails), you are not inside herdr: create the file anyway and tell the user to open it with `"<skill>/bin/draft-editor" '<file>'` (install it first, as below); requests from it won't reach you, so the user says "edited" in chat. Use the `herdr` skill, if you have it, for any pane work beyond the editor's.
+If `test "${HERDR_ENV:-}" = 1` fails (in Codex: if `herdr agent list`, run with escalated permissions, fails), you are not inside herdr: create the file anyway and tell the user to open it with `"<skill>/scripts/draft-editor" '<file>'`; requests from it won't reach you, so the user says "edited" in chat. Use the `herdr` skill, if you have it, for any pane work beyond the editor's.
 
 ## Destinations
 
@@ -44,7 +44,7 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 ## Opening
 
 1. Write the initial content (or nothing) to `<drafts>/<file name>`.
-2. Run `"<skill>/bin/draft-editor" open "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. If `<skill>/bin/draft-editor` doesn't exist yet, run `"<skill>/scripts/install.sh"` first: it downloads the editor built for this plugin version, once. If `open` can't tell which pane you run in (Codex: several Codex panes at work in this directory), ask the user which pane is yours and run it again with `DRAFT_AGENT_PANE=<pane id>` in front. Don't take the ID from your own `$HERDR_PANE_ID`: under Codex's shared daemon it can be another pane's.
+2. Run `"<skill>/scripts/draft-editor" open "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. The first time it downloads the editor built for this plugin version. If `open` can't tell which pane you run in (Codex: several Codex panes at work in this directory), ask the user which pane is yours and run it again with `DRAFT_AGENT_PANE=<pane id>` in front. Don't take the ID from your own `$HERDR_PANE_ID`: under Codex's shared daemon it can be another pane's.
 3. With several drafts open, say which pane holds which.
 4. The first time in a session, give the keys in one line: `Ctrl+Enter` = ask about the selection (or a note on the whole draft), `Ctrl+Shift+Enter` = note to you, `Ctrl+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes your edits, `Cmd+F` = find, `Ctrl+T` = rich / text mode (Markdown and Slack drafts), `Ctrl+Shift+?` = show keybinds.
 

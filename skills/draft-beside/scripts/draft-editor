@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Runs the draft editor with these arguments (`draft-editor open <file>`),
+# installing it first when this plugin version's isn't there yet
+# (install.sh). The editor learns the skill's folder from DRAFT_SKILL, for
+# its scripts.
+set -euo pipefail
+skill="$(cd "$(dirname "$0")/.." && pwd)"
+editor="$("$skill/scripts/install.sh")"
+DRAFT_SKILL="$skill" exec "$editor" "$@"
