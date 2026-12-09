@@ -5,7 +5,7 @@ use crate::boxes;
 use crate::changes::changes;
 use crate::doc::{Doc, Pos};
 use crate::highlight::Highlighter;
-use crate::layout::{cursor_xy, hit, line_rows, table_rows, Ctx, Row, DIM};
+use crate::layout::{cursor_xy, hit, line_rows, table_rows, Ctx, Row, DIM, NOTE_COLORS};
 use crate::md::{analyze, Analysis};
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -30,7 +30,6 @@ const SCROLL_STEP: usize = 1;
 pub struct App {
     doc: Doc,
     path: PathBuf,
-    title: String,
     an: Analysis,
     an_version: u64,
     raw_mode: bool,
@@ -69,6 +68,9 @@ pub struct App {
     /// The draft as the agent last saw it: as it wrote it, or as a message
     /// last told it. Its messages carry the changes since.
     agent_seen: String,
+    /// The destinations' labels and colours (the skill's
+    /// assets/destinations.json)
+    dests: serde_json::Value,
 }
 
 struct Ask {
@@ -89,14 +91,7 @@ struct LayoutKey {
     width: usize,
     raw_line: usize,
     raw_mode: bool,
-}
-
-fn title_of(path: &PathBuf) -> String {
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("draft");
-    let (dest, rest) = stem.split_once(' ').unwrap_or((stem, ""));
-    let gist = rest.rsplit_once('(').map(|(_, g)| g.trim_end_matches(')')).unwrap_or(rest);
-    let dest = dest.replace('-', " ").to_uppercase();
-    if gist.is_empty() { dest } else { format!("{dest} · {gist}") }
+    note: (Color, Color),
 }
 
 impl App {
@@ -105,7 +100,6 @@ impl App {
         let an = analyze(&doc.lines);
         // coloured on the first refresh
         App {
-            title: title_of(&path),
             doc,
             path,
             an,
@@ -134,7 +128,41 @@ impl App {
             ask: None,
             reply_mtime: None,
             agent_seen: text.replace("\r\n", "\n"),
+            dests: serde_json::Value::Null,
         }
+    }
+
+    /// The skill's folder, for the destinations' labels and colours
+    pub fn set_skill_root(&mut self, root: &std::path::Path) {
+        if let Ok(s) = fs::read_to_string(root.join("assets/destinations.json")) {
+            self.dests = serde_json::from_str(&s).unwrap_or(serde_json::Value::Null);
+        }
+    }
+
+    /// The header: the destination's label in its colour, then the target and
+    /// the gist the file name gives ("slack #general (release notes)")
+    fn header(&self) -> (Vec<Span<'static>>, String) {
+        let name = self.name();
+        let (dest, rest) = name.split_once(' ').unwrap_or((&name, ""));
+        let target = rest.split('(').next().unwrap_or("").trim().to_string();
+        let gist = rest.split_once('(').map(|(_, g)| g.trim_end_matches(')').to_string()).unwrap_or_default();
+        let d = self.dests.get(dest);
+        let label = d.and_then(|d| d.get("label")).and_then(|v| v.as_str()).map(str::to_string)
+            .unwrap_or_else(|| dest.to_uppercase());
+        let color = d.and_then(|d| d.get("color")).and_then(|v| v.as_str())
+            .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
+            .map(|v| Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+            .unwrap_or(DIM);
+        let dim = Style::default().fg(DIM);
+        let text = Style::default().fg(Color::Rgb(0xe0, 0xe2, 0xea));
+        let mut spans = vec![Span::styled(format!("✎ {label}"), Style::default().fg(color).add_modifier(Modifier::BOLD))];
+        for part in [target, gist].into_iter().filter(|p| !p.is_empty()) {
+            spans.push(Span::styled(" · ", dim));
+            spans.push(Span::styled(part, text));
+        }
+        let markdown = d.and_then(|d| d.get("markdown")).and_then(|v| v.as_bool()).unwrap_or(true);
+        let format = if self.raw_mode { "text" } else if dest == "slack" { "mrkdwn" } else if markdown { "markdown" } else { "text" };
+        (spans, format.to_string())
     }
 
     /// Links the draft to the agent's pane
@@ -268,8 +296,12 @@ impl App {
         self.raw_pin.unwrap_or(self.doc.cursor.line)
     }
 
+    fn note_colors(&self) -> (Color, Color) {
+        self.agent.as_ref().map(|a| (a.profile.border, a.profile.text)).unwrap_or(NOTE_COLORS)
+    }
+
     fn ctx(&self) -> Ctx<'_> {
-        Ctx { lines: &self.doc.lines, an: &self.an, width: self.width }
+        Ctx { lines: &self.doc.lines, an: &self.an, width: self.width, note: self.note_colors() }
     }
 
     /// Every line's rows as they show now
@@ -279,6 +311,7 @@ impl App {
             width: self.width,
             raw_line: self.raw_line(),
             raw_mode: self.raw_mode,
+            note: self.note_colors(),
         };
         if let Some((k, rows)) = self.layout.borrow().as_ref() {
             if *k == key && self.an_version == self.doc.version {
@@ -403,10 +436,14 @@ impl App {
 
         // header
         let head = Style::default().fg(DIM);
-        let right = if self.raw_mode { "markdown · text" } else { "markdown" };
-        buf.set_stringn(area.x + 1, area.y, &self.title, area.width as usize - 2, head.add_modifier(Modifier::BOLD));
-        let rx = area.x + area.width.saturating_sub(right.len() as u16 + 1);
-        buf.set_string(rx, area.y, right, head);
+        let (spans, right) = self.header();
+        let right = match self.agent.as_ref().filter(|a| a.working()) {
+            Some(a) => format!("{} {} · {right}", a.profile.glyph, a.profile.name),
+            None => right,
+        };
+        let rx = area.x + area.width.saturating_sub(right.chars().count() as u16 + 1);
+        buf.set_line(area.x + 1, area.y, &Line::from(spans), rx.saturating_sub(area.x + 2));
+        buf.set_string(rx, area.y, &right, head);
 
         // content
         self.screen.clear();
@@ -1100,6 +1137,19 @@ mod tests {
         assert!(!h.frame().join("\n").contains("› hi"));
         h.app.handle(key(KeyCode::Enter, KeyModifiers::CONTROL | KeyModifiers::SHIFT));
         assert_eq!(h.app.doc.lines[0], "⟦⟧one", "Ctrl+Shift+Enter: a note");
+    }
+
+    #[test]
+    fn the_header_names_the_destination_target_and_gist() {
+        let mut h = Harness::new("x", 70, 6);
+        h.app.set_skill_root(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skills/draft-beside"));
+        h.app.path = PathBuf::from("/tmp/slack #general (release notes).md");
+        let top = h.frame()[0].clone();
+        assert!(top.contains("✎ SLACK · #general · release notes"), "{top}");
+        assert!(top.trim_end().ends_with("mrkdwn"), "{top}");
+        h.app.path = PathBuf::from("/tmp/linear-doc (gateway).md");
+        let top = h.frame()[0].clone();
+        assert!(top.contains("✎ LINEAR DOC · gateway") && top.trim_end().ends_with("markdown"), "{top}");
     }
 
     #[test]

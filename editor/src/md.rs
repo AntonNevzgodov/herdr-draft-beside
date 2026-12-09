@@ -12,6 +12,11 @@ pub struct Flags {
     pub code: bool,
     pub link: bool,
     pub mention: bool,
+    /// Inside a ⟦note⟧ to the agent, its brackets, or a bracket without its
+    /// other half
+    pub note: bool,
+    pub note_bracket: bool,
+    pub note_broken: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -104,6 +109,9 @@ impl LineInfo {
                 f.code |= s.code;
                 f.link |= s.link;
                 f.mention |= s.mention;
+                f.note |= s.note;
+                f.note_bracket |= s.note_bracket;
+                f.note_broken |= s.note_broken;
             }
         }
         f
@@ -367,7 +375,64 @@ pub fn analyze(lines: &[String]) -> Analysis {
             mark_urls_and_mentions(&lines[l], info);
         }
     }
+    mark_notes(lines, &mut infos);
     Analysis { lines: infos, tables }
+}
+
+pub const NOTE_OPEN: &str = "⟦";
+pub const NOTE_CLOSE: &str = "⟧";
+
+/// ⟦Notes⟧ to the agent, across lines too: their text and brackets, and a
+/// bracket without its other half
+fn mark_notes(lines: &[String], infos: &mut [LineInfo]) {
+    let flags = |f: fn(&mut Flags)| {
+        let mut x = Flags::default();
+        f(&mut x);
+        x
+    };
+    let mut open: Option<(usize, usize)> = None;
+    for (l, line) in lines.iter().enumerate() {
+        let mut from = 0;
+        loop {
+            let next_open = line[from..].find(NOTE_OPEN).map(|i| from + i);
+            let next_close = line[from..].find(NOTE_CLOSE).map(|i| from + i);
+            match (open, next_open, next_close) {
+                (None, Some(o), c) if c.is_none_or(|c| o < c) => {
+                    open = Some((l, o));
+                    from = o + NOTE_OPEN.len();
+                }
+                (None, _, Some(c)) => {
+                    let r = c..c + NOTE_CLOSE.len();
+                    infos[l].styles.push((r, flags(|f| f.note_broken = true)));
+                    from = c + NOTE_CLOSE.len();
+                }
+                (Some((ol, oc)), o, Some(c)) if o.is_none_or(|o| c < o) => {
+                    let w = NOTE_OPEN.len();
+                    infos[ol].styles.push((oc..oc + w, flags(|f| f.note_bracket = true)));
+                    infos[l].styles.push((c..c + NOTE_CLOSE.len(), flags(|f| f.note_bracket = true)));
+                    for (k, info) in infos.iter_mut().enumerate().take(l + 1).skip(ol) {
+                        let a = if k == ol { oc + w } else { 0 };
+                        let b = if k == l { c } else { lines[k].len() };
+                        if a < b {
+                            info.styles.push((a..b, flags(|f| f.note = true)));
+                        }
+                    }
+                    open = None;
+                    from = c + NOTE_CLOSE.len();
+                }
+                (Some((ol, oc)), Some(o), _) => {
+                    // a second ⟦ before the first closes: the first has no other half
+                    infos[ol].styles.push((oc..oc + NOTE_OPEN.len(), flags(|f| f.note_broken = true)));
+                    open = Some((l, o));
+                    from = o + NOTE_OPEN.len();
+                }
+                _ => break,
+            }
+        }
+    }
+    if let Some((ol, oc)) = open {
+        infos[ol].styles.push((oc..oc + NOTE_OPEN.len(), flags(|f| f.note_broken = true)));
+    }
 }
 
 /// Bare URLs and @mentions, outside code and links
@@ -503,6 +568,17 @@ mod tests {
         assert!(l.flags_at(4).link && l.flags_at(17).link && !l.flags_at(18).link, "the URL, not its comma");
         assert!(l.flags_at(20).mention && l.flags_at(25).mention);
         assert!(!l.flags_at(33).mention, "not inside code");
+    }
+
+    #[test]
+    fn notes_are_marked_across_lines_and_a_lone_bracket_is_broken() {
+        let a = an(&["a ⟦fix", "this⟧ b ⟧ c ⟦"]);
+        assert!(a.lines[0].flags_at(2).note_bracket);
+        assert!(a.lines[0].flags_at(5).note && a.lines[1].flags_at(0).note);
+        assert!(a.lines[1].flags_at(4).note_bracket);
+        assert!(a.lines[1].flags_at(10).note_broken, "a ⟧ with no ⟦");
+        let last = "this⟧ b ⟧ c ⟦".rfind('⟦').unwrap();
+        assert!(a.lines[1].flags_at(last).note_broken, "a ⟦ never closed");
     }
 
     #[test]

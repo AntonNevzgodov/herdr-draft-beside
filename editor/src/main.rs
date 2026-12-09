@@ -30,8 +30,9 @@ fn main() -> io::Result<()> {
     let mut app = app::App::new(path, &text);
     // open-draft.sh names the agent's pane and kind
     let pane = std::env::var("DRAFT_AGENT_PANE").unwrap_or_default();
-    if !pane.is_empty() {
-        if let Some(root) = agent::skill_root() {
+    if let Some(root) = agent::skill_root() {
+        app.set_skill_root(&root);
+        if !pane.is_empty() {
             let kind = std::env::var("DRAFT_AGENT_KIND").unwrap_or_default();
             app.set_agent(agent::Agent::new(pane, kind, root));
         }
