@@ -1,7 +1,7 @@
 {
   "name": "draft-beside",
-  "version": "0.13.12",
-  "description": "Co-write a draft live with Claude Code or Codex: you in a modeless Neovim editor in a herdr pane, the agent editing the same file beside you.",
+  "version": "0.14.0",
+  "description": "Co-write a draft live with Claude Code or Codex: you in a terminal editor in a herdr pane, the agent editing the same file beside you.",
   "author": {
     "name": "Anton Nevzgodov",
     "url": "https://github.com/AntonNevzgodov"
@@ -9,5 +9,5 @@
   "homepage": "https://github.com/AntonNevzgodov/herdr-draft-beside",
   "repository": "https://github.com/AntonNevzgodov/herdr-draft-beside",
   "license": "MIT",
-  "keywords": ["herdr", "neovim", "drafting", "co-editing", "writing", "claude-code", "codex"]
+  "keywords": ["herdr", "drafting", "co-editing", "writing", "claude-code", "codex"]
 }

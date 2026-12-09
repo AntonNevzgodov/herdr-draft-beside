@@ -16,7 +16,7 @@ A state's frames are stacked into one sprite sheet, a frame per slot-high row;
 the editor sends it once and shows a frame by its row. A frame that looks the
 same as the one before it at the slot's size is dropped, its delay added to
 that one's, and a state keeps at most MAX_FRAMES frames, the most the editor
-can address (the kitty diacritics in nvim/lua/draft_beside/kitty.lua).
+can address (the kitty diacritics in editor/src/mascot.rs).
 
 Needs nothing beyond Python 3's standard library (imaging.py, next to this).
 Writes sheets/<state>.png and sheets.json next to src/:

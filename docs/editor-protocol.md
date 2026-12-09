@@ -1,16 +1,16 @@
 # Editor protocol
 
-What an editor needs to do to be the user's side of a draft. `skills/draft-beside/nvim` (Neovim) is the reference client; another editor can replace it by doing the same things. The editor never talks to herdr or the agent directly: it starts processes and reads files.
+What an editor needs to do to be the user's side of a draft. `editor/` (`draft-editor`, Rust) is the reference client; another editor can replace it by doing the same things. It reaches the agent only through herdr's CLI and the files beside the draft.
 
 The agent is whichever coding agent herdr recognises in the pane the draft was opened from: Claude Code or Codex (any other works too, shown by its kind's name). The editor shows its name, colours and mascot, from its profile in `assets/agents.json`.
 
 ## Start-up
 
-`scripts/open-draft.sh` opens a herdr pane beside the agent running `scripts/launch.sh`, which shows the destination's icon, name and "Loading…" and then replaces itself with the editor (first it offers to have the agent install jq or Neovim when they're missing, and once a checklist of the optional extras: the agent's mascot, offered once per agent, and the service icons), so quitting the editor closes the pane. The editor gets:
+`draft-editor open <file>` (run by the agent) opens a herdr pane beside the agent's and starts the editor in it in place of the pane's shell, so quitting the editor closes the pane. Once, the editor offers a checklist of the optional extras (the agent's mascot, offered once per agent, and the service icons) and downloads the ticked ones itself with `scripts/fetch-mascot.sh` and `scripts/fetch-icons.sh`. The editor gets:
 
 - the draft file as its argument: `<dir>/<name>.md`, where `<name>` starts with the destination, one of the keys of `assets/destinations.json` (label, colour, icon and whether it is Markdown), for example `slack #general (release notes).md`
 - `DRAFT_AGENT_PANE`: the agent's herdr pane ID
-- `DRAFT_AGENT_KIND`: the agent's kind as herdr names it (`claude`, `codex`), empty when herdr didn't recognise one; `watch` (below) reports any later change
+- `DRAFT_AGENT_KIND`: the agent's kind as herdr names it (`claude`, `codex`), empty when herdr didn't recognise one; watching the agent (below) reports any later change
 
 All paths below are relative to the skill folder (`skills/draft-beside/`) unless they name the draft's directory.
 
@@ -24,7 +24,7 @@ The file on disk is the only shared state. The agent edits it with its own file 
 
 ## Messages to the agent
 
-Send each with `scripts/bridge.sh send "$DRAFT_AGENT_PANE" "<message>"`. The agent receives it as an ordinary prompt, so the shape must match exactly:
+Send each with `herdr agent prompt "$DRAFT_AGENT_PANE" "<message>"`, after `herdr agent get "$DRAFT_AGENT_PANE"` shows the agent ready for it. The agent receives it as an ordinary prompt, so the shape must match exactly:
 
 | Trigger | Message |
 |---|---|
@@ -49,23 +49,21 @@ An editor can save the agent re-reading the whole draft by sending what changed 
 
 The agent then reads the diff instead of the draft, and only the lines it edits.
 
-`bridge.sh send` exit codes:
+Never type a prompt into a dialog the agent waits on. What `agent get` (and a failed `agent prompt`, whose error is `{"error": {"code", "message"}}` on stderr) says decides:
 
-| Code | Meaning | Editor does |
+| herdr says | Meaning | Editor does |
 |---|---|---|
-| 0 | Sent | Start following the agent (below) |
-| 3 | The agent waits on a prompt in its pane | Retry every 3 s, up to 5 min; tell the user once |
-| 4 | The agent is still starting | Same as 3 |
-| 5 | No agent in that pane | Show the error |
-| 1 | Other error | Show the error (stderr has `<code>: <message>`, the message naming the agent) |
+| sent | | Start following the agent (below) |
+| `agent_status` is `blocked` | The agent waits on a prompt in its pane | Retry every 3 s, up to 5 min; tell the user once |
+| `launch_pending` is set (not null or false), or the error `agent_not_ready` or `agent_pane_busy` | The agent is still starting | Same as blocked |
+| the error `agent_not_found` or `pane_not_found` | No agent in that pane | Show the error |
+| any other error | | Show it, naming the agent |
 
 Send one message at a time; queue the rest.
 
 ## The agent's status and kind
 
-Run `scripts/bridge.sh watch "$DRAFT_AGENT_PANE"` for the editor's lifetime and restart it if it exits. It prints one status per line: the current one at once, then one per change. Statuses: `idle`, `working`, `blocked`, `done`, `unknown`. Before the first status, and whenever another kind of agent takes over the pane, it prints `agent <kind>` (`agent codex`): from then on show that agent's name, colours and mascot.
-
-`scripts/bridge.sh agent "$DRAFT_AGENT_PANE"` prints the kind once, for an editor started without `DRAFT_AGENT_KIND`; it fails like `send`.
+Watch the agent for the editor's lifetime with `herdr agent wait "$DRAFT_AGENT_PANE" --until <status>…`, naming every status but the last one seen: it returns the current one at once the first time, then once per change. Statuses: `idle`, `working`, `blocked`, `done`, `unknown`. Each reply also names the agent's kind (`result.agent.agent`); when it differs from the last one, another kind of agent took over the pane: from then on show that agent's name, colours and mascot. While herdr or the agent is unavailable, retry every 2 s.
 
 Show a working box only for this draft's own requests:
 
@@ -82,11 +80,11 @@ The agent answers each `[draft]` message in one to three lines, written to `.<na
 
 ## Rich and text mode (Markdown and Slack destinations)
 
-Markdown drafts (`markdown` in `assets/destinations.json`) and Slack drafts open in rich mode, the text formatted in place, and a key switches between it and text mode, the plain text, keeping the scroll and cursor; the file doesn't change. While rich mode is on, the editor shows the format: `markdown`, or `mrkdwn` for Slack. The Neovim client draws both with a vendored copy of [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim) (`nvim/vendor/render-markdown.nvim`); for Slack's mrkdwn it shows `*text*` bold rather than italic.
+Markdown drafts (`markdown` in `assets/destinations.json`) and Slack drafts open in rich mode, the text formatted in place, and a key switches between it and text mode, the plain text, keeping the scroll and cursor; the file doesn't change. While rich mode is on, the editor shows the format: `markdown`, or `mrkdwn` for Slack, where `*text*` is bold rather than italic.
 
 ## Notes to the agent: `⟦…⟧`
 
 A note is the text between `⟦` (U+27E6) and `⟧` (U+27E7) in the draft, inline or across lines. The first `⟧` after a `⟦` closes it; notes don't nest.
 
-- The editor inserts notes (a key inserts `⟦⟧` with the cursor inside, or wraps the selection) and marks them as notes; the brackets stay visible. A bracket without its partner is shown as broken. Deleting one bracket of a note removes its partner too, so the note turns back into plain text.
+- The editor inserts notes (a key inserts `⟦⟧` with the cursor inside, or wraps the selection) and marks them as notes; the brackets stay visible. A bracket without its partner is shown as broken. A selection never holds part of a note: started outside one, it takes in whole notes; started inside, it stays inside. Backspace or Delete into a note's bracket first selects the whole note, and the next one deletes it.
 - The agent reads them on a `saved` message, acts on them and removes each note including its brackets.

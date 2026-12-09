@@ -1,0 +1,64 @@
+# A tag v<version> builds the draft editor for macOS and Linux and attaches
+# each build, a .tar.gz holding draft-editor, with its .sha256 beside it, to
+# that tag's release; skills/draft-beside/scripts/install.sh downloads them.
+# The tag must be the plugin's version (.claude-plugin/plugin.json), which
+# editor/Cargo.toml's matches.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the plugin's version
+        run: |
+          plugin="$(jq -r .version .claude-plugin/plugin.json)"
+          editor="$(sed -n 's/^version = "\(.*\)"/\1/p' editor/Cargo.toml | head -1)"
+          if [[ "$GITHUB_REF_NAME" != "v$plugin" || "$editor" != "$plugin" ]]; then
+            echo "tag $GITHUB_REF_NAME, plugin $plugin, editor $editor: they must agree" >&2
+            exit 1
+          fi
+      - name: Tests
+        working-directory: editor
+        run: cargo test --locked
+
+  build:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: contains(matrix.target, 'linux-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        working-directory: editor
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin draft-editor
+      - name: Package
+        run: |
+          asset="draft-editor-${{ matrix.target }}.tar.gz"
+          tar -czf "$asset" -C "editor/target/${{ matrix.target }}/release" draft-editor
+          (shasum -a 256 "$asset" 2>/dev/null || sha256sum "$asset") >"$asset.sha256"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes ||
+            gh release view "$GITHUB_REF_NAME" >/dev/null
+          gh release upload "$GITHUB_REF_NAME" draft-editor-${{ matrix.target }}.tar.gz* --clobber

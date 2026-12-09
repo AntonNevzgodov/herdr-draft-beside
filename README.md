@@ -1,6 +1,6 @@
 # herdr-draft-beside
 
-Co-write a draft live with [Claude Code](https://code.claude.com) or [Codex](https://developers.openai.com/codex). You edit in a [herdr](https://herdr.dev) pane, in a modeless Neovim editor with the keys you know from any macOS editor; the agent edits the same file from its pane beside you. You talk to the agent without leaving the editor: select a passage and ask about it, leave a note on the whole draft, or save to have the agent look at your edits. Its edits appear in your text as they land, and Ctrl+Z / Cmd+Z undoes any of them.
+Co-write a draft live with [Claude Code](https://code.claude.com) or [Codex](https://developers.openai.com/codex). You edit in a [herdr](https://herdr.dev) pane, in the plugin's own terminal editor with the keys you know from any macOS editor; the agent edits the same file from its pane beside you. You talk to the agent without leaving the editor: select a passage and ask about it, leave a note on the whole draft, or save to have the agent look at your edits. Its edits appear in your text as they land, and Ctrl+Z / Cmd+Z undoes any of them.
 
 The editor finds out from herdr which agent it's beside and takes on its name, colours and mascot: Claude's orange box and ✻, or Codex's blue one and •. If another agent takes over the pane, the editor follows.
 
@@ -8,7 +8,7 @@ A draft is a chat message, a Linear comment or doc, an email, a GitHub comment, 
 
 ## Quick install
 
-Run the agent inside a [herdr](https://herdr.dev) pane. Neovim 0.12+ and `jq` are needed too; the first draft offers to install them.
+Run the agent inside a [herdr](https://herdr.dev) pane. That's all: the first draft downloads the editor, a single binary.
 
 **Claude Code**, in a session:
 
@@ -34,19 +34,20 @@ Then ask the agent to "draft beside: a reply in #general". [Install](#install) h
 ```
              draft file (.md) ◄── both sides read and write ──►
  ┌──────────┐                                            ┌──────────┐
- │  editor  │ ── bridge.sh send "[draft] …" ───────────► │  agent   │
+ │  editor  │ ── herdr agent prompt "[draft] …" ───────► │  agent   │
  │          │ ◄── .<name>.reply (short reply popup) ──── │   pane   │
- │          │ ◄── bridge.sh watch (status, agent kind)   │          │
+ │          │ ◄── herdr agent wait (status, agent kind)  │          │
  └──────────┘                                            └──────────┘
 ```
 
 - The file on disk is the only shared state. The editor reloads the agent's edits within 300 ms and autosaves yours silently; Ctrl+S / Cmd+S is the explicit "look at this" signal.
-- Requests from the editor reach the agent as ordinary prompts, in a fixed `[draft] …` format the skill teaches it to handle. `scripts/bridge.sh` is the editor's only link to the agent's pane: `send` checks the agent is ready and sends the prompt through herdr, `watch` streams the agent's status and kind.
+- The agent opens a draft with one command, `draft-editor open <file>`: the editor finds the agent's pane, places its own pane beside it and starts there.
+- Requests from the editor reach the agent as ordinary prompts, in a fixed `[draft] …` format the skill teaches it to handle. The editor checks through herdr that the agent is ready for a prompt (never typing into a permission dialog) and follows its status and kind.
 - The agent answers each request in one to three lines, written to a reply file that the editor shows in a box. A plugin Stop hook sends the agent back if it finishes a request without writing that reply; Claude Code and Codex run the same hook.
 - While the agent works on a request, the same box shows its working line, "✻ Working… (12s)" for Claude. The status comes from herdr's agent status; the agent's screen is never read.
 - Each agent's look is a profile in `skills/draft-beside/assets/agents.json`. An agent herdr recognises without a profile there gets neutral colours under its own name.
 
-The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.md). The Neovim client (`skills/draft-beside/nvim`) is built from two layers: a standalone modeless editing layer (`lua/modeless`, one key table for typing and selecting) and the draft and agent flow on top (`lua/draft_beside`, with `agent.lua` for the agent's profile and `link.lua` for everything that goes through `bridge.sh`).
+The editor side is specified in [docs/editor-protocol.md](docs/editor-protocol.md). The editor (`editor/`, Rust with [ratatui](https://ratatui.rs)) lays out every row itself: Markdown drawn as it reads, the cursor's line as typed, so scrolling, clicks and wrapping follow what's on screen. It also carries the plugin's reply hook (`draft-editor hook`), so the plugin needs no `jq`.
 
 ## In the editor
 
@@ -66,7 +67,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 ## Requirements
 
 - Claude Code or Codex running in a herdr pane (tested with herdr 0.9.5 and Codex CLI 0.174)
-- Neovim 0.12 or newer and `jq` (without them, a draft pane offers to have the agent install them)
+- macOS (Apple silicon or Intel) or Linux (x86_64 or arm64), where the first draft downloads the editor built for this plugin version from its GitHub release, checked against its checksum (`skills/draft-beside/scripts/install.sh`, with `curl`). Elsewhere, build it from source: `cargo build --release` in `editor/`, then run `install.sh`, which links that build
 - A terminal that passes Cmd and Option keys through to herdr (tested with [Ghostty](https://ghostty.org); see [Terminal setup](#terminal-setup))
 - macOS for the email destination (`pbcopy`)
 - For the finishing steps: the agent's Slack, Linear and Notion connectors for those destinations, and the [GitHub CLI](https://cli.github.com) (`gh`) for GitHub
@@ -108,8 +109,8 @@ To update later, `codex plugin marketplace upgrade herdr-draft-beside`, then `co
 Then, in Codex:
 
 - **Trust the plugin's hooks.** Codex runs a plugin's hooks only once you trust them, and asks again after every update. At start it says hooks need review: choose *Review hooks* (or type `/hooks`) and trust the three from `draft-beside@herdr-draft-beside` (`UserPromptSubmit`, `PostToolUse`, `Stop`).
-- **Approve the herdr commands.** Codex's sandbox blocks herdr's socket and the network, so Codex asks before it opens a draft pane (`open-draft.sh`), fetches the mascot or icons, or closes a pane. *Yes, and don't ask again* for `open-draft.sh` saves the question next time.
-- **Which pane is Codex's.** By default Codex runs every session's commands in one shared background daemon, which keeps the herdr pane ID of whichever pane started it ([herdr#4649](https://github.com/herdrdev/herdr/issues/4649)), so `open-draft.sh` can't go by that ID. It takes the Codex pane running `codex resume` for this session, else the one Codex pane at work in the session's directory. When several are at work there, the agent asks you for its pane ID. Nothing to set up for this. Optionally, to have the pane found exactly whatever else is running, turn the daemon off as herdr suggests, in `~/.codex/config.toml`:
+- **Approve the herdr commands.** Codex's sandbox blocks herdr's socket and the network, so Codex asks before it downloads the editor (`install.sh`), opens a draft pane (`draft-editor open`), or closes a pane. *Yes, and don't ask again* for `draft-editor open` saves the question next time.
+- **Which pane is Codex's.** By default Codex runs every session's commands in one shared background daemon, which keeps the herdr pane ID of whichever pane started it ([herdr#4649](https://github.com/herdrdev/herdr/issues/4649)), so `draft-editor open` can't go by that ID. It takes the Codex pane running `codex resume` for this session, else the one Codex pane at work in the session's directory. When several are at work there, the agent asks you for its pane ID. Nothing to set up for this. Optionally, to have the pane found exactly whatever else is running, turn the daemon off as herdr suggests, in `~/.codex/config.toml`:
 
   ```toml
   [features]
@@ -136,9 +137,9 @@ This also turns those keys off in your other Ghostty panes and windows, where Gh
 
 Ask the agent to draft something together, for example "draft beside: a reply in #general". In Claude Code you can also run `/draft-beside:draft-beside` (`/draft-beside` when installed as a plain skill); in Codex, `$draft-beside`. The agent creates the draft, opens it in an editor pane to its right, and you both start editing. Further drafts stack below the first one.
 
-The first time, the pane may say that it needs Neovim 0.12 or newer or `jq`. Press Enter and the agent installs what's missing (with Homebrew on macOS); the editor opens by itself once it's there. Esc closes the pane instead.
+The first time, the agent downloads the editor before it opens the draft (`skills/draft-beside/bin/draft-editor`; a plugin update downloads its own version).
 
-Once after that, the pane offers the optional extras that aren't set up yet, as a checklist with everything ticked: the agent's mascot and the services' own icons (see [Mascot](#mascot) and [Icons](#icons)). ↑/↓ and Space change the selection, Enter has the agent set up the ticked ones and the editor opens with them, Esc opens the draft without them. Either way it doesn't ask again, except for the mascot of an agent you haven't drafted beside before.
+The first draft also offers the optional extras that aren't set up yet, as a checklist over the draft with everything ticked: the agent's mascot and the services' own icons (see [Mascot](#mascot) and [Icons](#icons)). ↑/↓ and Space change the selection, Enter downloads the ticked ones and shows them at once, Esc goes on without them. Either way it doesn't ask again, except for the mascot of an agent you haven't drafted beside before.
 
 ## Icons
 
@@ -163,21 +164,19 @@ Then run `skills/draft-beside/scripts/fetch-mascot.sh <agent> --build`. It write
 
 ## Tests
 
-The Neovim client (`skills/draft-beside/nvim`) has headless interaction tests: they type real keys into Neovim and check the text, cursor, selection, mode, clipboard, the agent's boxes, its name and colours, and the messages sent to it (recorded, or sent through `bridge.sh` to a fake herdr; nothing reaches a real agent).
+The editor has Rust tests: editing, selection and notes, the Markdown layout, scrolling (against recorded touchpad gestures), the agent's box, the messages it sends and the diffs beside them, opening a pane and finding the agent's (Codex's too), the extras checklist and the reply hook. The herdr ones run against a fake herdr (`tests/fake-herdr`); nothing reaches a real agent or pane.
 
 ```
-tests/nvim/run.sh
+cd editor && cargo test
 ```
 
-`tests/nvim/modeless_spec.lua` covers the modeless editing layer on its own; `tests/nvim/draft_spec.lua` covers the draft client on top of it; `tests/nvim/run.sh draft` (or `modeless`) runs just one of them. It needs Neovim 0.12 or later on `PATH` and leaves no Neovim state behind.
-
-The scripts and the plugin hook have shell tests, against the same fake herdr (`tests/fake-herdr`) and a temporary data folder: the agent profiles, `bridge.sh`, finding the calling agent's pane, the extras checklist's memory, the reply hook with Claude Code's and Codex's tool inputs, and the mascot scripts.
+The scripts have shell tests, against a temporary data folder: the mascot scripts, the editor's download, and the plugin manifests.
 
 ```
 tests/shell/run.sh
 ```
 
-`tests/shell/run.sh bridge` (or `agents`, `caller`, `extras`, `hook`, `mascot`) runs one spec. They need `jq` and Python 3. Both scripts print a PASS/FAIL line per test and exit non-zero on any failure.
+`tests/shell/run.sh mascot` (or `install`, `manifest`) runs one spec. They need `jq` and Python 3. They print a PASS/FAIL line per test and exit non-zero on any failure.
 
 The mascot's image handling (`scripts/imaging.py`, reading PNG and GIF and the edits the build makes) has Python tests, on the standard library alone:
 
@@ -187,6 +186,10 @@ python3 -m unittest discover -s tests/python
 
 They read the files in `tests/python/fixtures` and compare each with ImageMagick's reading of it, saved next to it; `tests/python/fixtures/make.sh` writes both again (it needs ImageMagick, the tests don't).
 
+## Releases
+
+A tag `v<version>` (the version in `.claude-plugin/plugin.json`, the same as `editor/Cargo.toml`'s) has GitHub Actions build the editor for macOS and Linux and attach each build, with its checksum, to that release (`.github/workflows/release.yml`). `install.sh` downloads from there.
+
 ## License
 
-MIT. The editor includes a modified copy of [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim) (MIT, by MeanderingProgrammer) in `skills/draft-beside/nvim/vendor/render-markdown.nvim`, with its LICENSE; `VENDORED.md` there says what we changed.
+MIT.

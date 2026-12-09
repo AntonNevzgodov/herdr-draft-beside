@@ -5,7 +5,7 @@ description: Co-write a draft (Slack, Linear, email, GitHub, commit message, pro
 
 # Draft beside
 
-The user edits a draft file in an editor pane next to your pane (a modeless Neovim); you edit the same file. The editor reloads your edits live, autosaves the user's, sends the user's requests here as prompts, and shows your short replies in its box. It finds out from herdr which agent you are and shows your name, colours and mascot.
+The user edits a draft file in an editor pane next to your pane (the plugin's own terminal editor, `draft-editor`); you edit the same file. The editor reloads your edits live, autosaves the user's, sends the user's requests here as prompts, and shows your short replies in its box. It finds out from herdr which agent you are and shows your name, colours and mascot.
 
 ## Claude Code and Codex
 
@@ -16,10 +16,10 @@ Everything below works the same for both; only these differ:
 | `<skill>`: this skill's folder | `${CLAUDE_SKILL_DIR}` | the folder holding this SKILL.md |
 | `<drafts>`: where drafts live | the session scratchpad | `${TMPDIR:-/tmp}/draft-beside` (create it first) |
 | Editing the draft | Read, then Edit or Write | read it, then `apply_patch` |
-| herdr, the network, the clipboard | as usual | blocked by the sandbox: run `open-draft.sh`, the `fetch-*.sh` scripts, `herdr`, `pbcopy`, `gh` and `brew` with escalated permissions |
+| herdr, the network, the clipboard | as usual | blocked by the sandbox: run `draft-editor open`, `install.sh`, the `fetch-*.sh` scripts, `herdr`, `pbcopy` and `gh` with escalated permissions |
 | `<kind>`: your agent kind | `claude` | `codex` |
 
-If `test "${HERDR_ENV:-}" = 1` fails (in Codex: if `herdr agent list`, run with escalated permissions, fails), you are not inside herdr: create the file anyway and tell the user to open it with `DRAFT_AGENT_KIND=<kind> nvim --clean -n -i NONE -u "<skill>/nvim/init.lua" '<file>'`; requests from it won't reach you, so the user says "edited" in chat. Use the `herdr` skill, if you have it, for any pane work beyond the scripts.
+If `test "${HERDR_ENV:-}" = 1` fails (in Codex: if `herdr agent list`, run with escalated permissions, fails), you are not inside herdr: create the file anyway and tell the user to open it with `"<skill>/bin/draft-editor" '<file>'` (install it first, as below); requests from it won't reach you, so the user says "edited" in chat. Use the `herdr` skill, if you have it, for any pane work beyond the editor's.
 
 ## Destinations
 
@@ -44,11 +44,11 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 ## Opening
 
 1. Write the initial content (or nothing) to `<drafts>/<file name>`.
-2. Run `"<skill>/scripts/open-draft.sh" "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. A missing jq or Neovim, and the one-time offer of optional extras, are handled in the pane itself: the editor opens once the user has answered. If it can't tell which pane you run in (Codex: several Codex panes at work in this directory), ask the user which pane is yours and run it again with `DRAFT_AGENT_PANE=<pane id>` in front. Don't take the ID from your own `$HERDR_PANE_ID`: under Codex's shared daemon it can be another pane's.
+2. Run `"<skill>/bin/draft-editor" open "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. If `<skill>/bin/draft-editor` doesn't exist yet, run `"<skill>/scripts/install.sh"` first: it downloads the editor built for this plugin version, once. If `open` can't tell which pane you run in (Codex: several Codex panes at work in this directory), ask the user which pane is yours and run it again with `DRAFT_AGENT_PANE=<pane id>` in front. Don't take the ID from your own `$HERDR_PANE_ID`: under Codex's shared daemon it can be another pane's.
 3. With several drafts open, say which pane holds which.
-4. The first time in a session, give the keys in one line: `Ctrl+Enter` = ask about the selection (or a note on the whole draft), `Ctrl+Shift+Enter` = note to you, `Ctrl+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes your edits, `Ctrl+T` = rich / text mode (Markdown and Slack drafts), `Ctrl+Shift+?` = show keybinds.
+4. The first time in a session, give the keys in one line: `Ctrl+Enter` = ask about the selection (or a note on the whole draft), `Ctrl+Shift+Enter` = note to you, `Ctrl+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes your edits, `Cmd+F` = find, `Ctrl+T` = rich / text mode (Markdown and Slack drafts), `Ctrl+Shift+?` = show keybinds.
 
-If the user asks for the services' real icons or logos, say it downloads their site icons onto this machine, and after a yes run `"<skill>/scripts/fetch-icons.sh"` (`--remove` restores the generic icons). Likewise for your mascot: if the user asks for it, say it downloads your emoji from slackmojis.com onto this machine (needs Python 3), and after a yes run `"<skill>/scripts/fetch-mascot.sh" <kind>` (`<kind> --remove` deletes it). Open drafts show either once reopened.
+The editor offers its optional extras (your mascot, the services' own icons) once, in the pane itself, and downloads them there. If the user asks for them later: `"<skill>/scripts/fetch-icons.sh"` downloads the services' site icons onto this machine (`--remove` restores the generic ones), `"<skill>/scripts/fetch-mascot.sh" <kind>` your emoji from slackmojis.com (needs Python 3; `<kind> --remove` deletes it); say so and run it after a yes. Open drafts show either once reopened.
 
 Markdown drafts (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode, the text formatted in place (the editor's header says `markdown` or `mrkdwn`); `Ctrl+T` switches to text mode, the plain text, and back. The file doesn't change, and your edits show in either mode.
 
@@ -58,9 +58,8 @@ Markdown drafts (Linear, GitHub, Notion, prompt) and Slack drafts open in rich m
 - `[draft] ask "<name>" <where> («<quote>»): <request>`: about that passage. `<where>` is `line L:C1-C2`, `lines L1:C1-L2:C2` (columns in characters) or `lines A-B`; positions can shift, so find the passage by the quote (the selected text, lines joined with ` ⏎ `, cut at 160 characters).
 - `[draft] note "<name>": <request>`: about the whole draft.
 
+
 An ask or note can carry the changes since your last look before its colon: `[draft] note "<name>" [lines 3-4 changed, diff in .<name>.diff]: <request>`. `.<name>.diff` sits next to the draft: a git-style unified diff, one line of context, of the user's edits since you last saw the draft (your last edit to it, or the last message that sent a diff).
-- `[draft] setup "<name>": <what's missing>`: the draft's pane needs jq and/or Neovim 0.12 or newer and the user pressed Enter to have you install them, which is their go-ahead. On macOS install what's missing with `brew install jq neovim` (or `brew upgrade neovim`); without Homebrew, say how to install it. The pane starts the editor by itself once all is there; confirm in chat, no reply file.
-- `[draft] extras "<name>": <what they want>`: on its one-time checklist the user ticked your mascot and/or the services' own icons, and pressed Enter, which is their go-ahead. For the mascot run `"<skill>/scripts/fetch-mascot.sh" <kind>` (if it says Python 3 is required, install it first: on macOS `xcode-select --install`, Apple's command line tools, or `brew install python`; on Linux the system's `python3` package); for the icons run `"<skill>/scripts/fetch-icons.sh"`. The pane starts the editor by itself once they're there; confirm in chat, no reply file.
 
 The file is `<drafts>/<name>.md`. "Edited" or "look" in chat counts as a save.
 
