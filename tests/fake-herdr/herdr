@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Stand-in for herdr in the tests: answers `agent get`, `agent wait` and
-# `agent prompt` for any pane, in herdr's own JSON shapes, from files in
-# $FAKE_HERDR_DIR:
+# Stand-in for herdr in the tests: answers `agent get`, `agent wait`,
+# `agent prompt` and the pane commands a draft opens with, for any pane, in
+# herdr's own JSON shapes, from files in $FAKE_HERDR_DIR:
 #   agent    "<kind> <status>" for the pane's agent, optionally followed by
 #            "starting" while it starts up; missing or "none": no agent
 #   agents   the reply to `agent list`, as is (JSON)
 #   process-info/<pane id>
 #            the reply to `pane process-info --pane <pane id>`, as is (JSON);
 #            missing: no such pane
+#   pane-get, pane-list, pane-layout
+#            the replies to `pane get`, `pane list` and `pane layout`, as is
+#   split    the pane ID `pane split` gives the new pane (default w1:p2);
+#            `pane rename` and `pane run` just succeed
 #   prompts  each prompt sent, one per line (appended)
 #   calls    each command line received, one per line (appended)
 set -uo pipefail
@@ -66,6 +70,15 @@ case "${1:-} ${2:-}" in
       exit 1
     fi
     cat "$info"
+    ;;
+  "pane get" | "pane list" | "pane layout")
+    cat "$dir/pane-$2"
+    ;;
+  "pane split")
+    printf '{"id":"cli:pane:split","result":{"pane":{"pane_id":"%s"},"type":"pane_info"}}\n' "$(cat "$dir/split" 2>/dev/null || echo w1:p2)"
+    ;;
+  "pane rename" | "pane run")
+    printf '{"id":"cli:pane:%s","result":{"type":"ok"}}\n' "$2"
     ;;
   "agent prompt")
     agent_json "$3" prompt >/dev/null || exit 1

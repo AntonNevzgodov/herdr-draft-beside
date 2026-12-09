@@ -9,8 +9,10 @@ mod changes;
 mod doc;
 mod herdr;
 mod highlight;
+mod hook;
 mod layout;
 mod mascot;
+mod open;
 mod md;
 mod term;
 
@@ -24,15 +26,50 @@ use std::fs;
 use std::io::{self, stdout, Write};
 use std::path::PathBuf;
 
+const USAGE: &str = "usage:
+  draft-editor open FILE        open the draft in a herdr pane beside the agent's; prints the pane's ID
+  draft-editor FILE             edit the draft here
+  draft-editor hook EVENT       the plugin's hook (prompt, tool, stop), its event on stdin
+  draft-editor --version";
+
 fn main() -> io::Result<()> {
-    let Some(path) = std::env::args().nth(1) else {
-        eprintln!("usage: draft-editor FILE");
-        std::process::exit(2);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let path = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["open", file] => {
+            let editor = std::env::current_exe().and_then(fs::canonicalize)?;
+            let h = herdr::Herdr::default();
+            match open::open(&h, &open::Caller::from_env(), std::path::Path::new(file), &editor, std::time::Duration::from_secs(5)) {
+                Ok(pane) => {
+                    println!("{pane}");
+                    return Ok(());
+                }
+                Err(f) => {
+                    eprintln!("{}", f.message);
+                    std::process::exit(f.code);
+                }
+            }
+        }
+        ["hook", event] => {
+            let mut input = String::new();
+            io::Read::read_to_string(&mut io::stdin(), &mut input)?;
+            if let Some(out) = hook::handle(event, &input, &hook::pending_dir()) {
+                println!("{out}");
+            }
+            return Ok(());
+        }
+        ["--version"] => {
+            println!("draft-editor {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        [file] if !file.starts_with('-') => PathBuf::from(file),
+        _ => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
     };
-    let path = PathBuf::from(path);
     let text = fs::read_to_string(&path).unwrap_or_default();
     let mut app = app::App::new(path, &text);
-    // open-draft.sh names the agent's pane and kind
+    // `draft-editor open` names the agent's pane and kind
     let pane = std::env::var("DRAFT_AGENT_PANE").unwrap_or_default();
     if !pane.is_empty() {
         let kind = std::env::var("DRAFT_AGENT_KIND").unwrap_or_default();
