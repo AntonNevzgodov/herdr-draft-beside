@@ -33,6 +33,7 @@ const AUTOSAVE: Duration = Duration::from_millis(300);
 const DISK_CHECK: Duration = Duration::from_secs(3);
 const RESIZE_SETTLE: Duration = Duration::from_millis(30);
 const FRAME: Duration = Duration::from_millis(16);
+const GESTURE_REST: Duration = Duration::from_millis(150);
 
 /// What wakes the editor's loop
 enum Wake {
@@ -111,6 +112,11 @@ pub struct App {
     hscroll_version: u64,
     hbars: Vec<(u16, usize)>,
     hbar_grab: Option<(usize, usize, u16)>,
+    /// The scroll gesture under way: sideways or not, and its last step. A
+    /// gesture keeps its direction until the wheel rests, so a sideways
+    /// swipe over a code block doesn't scroll the draft too, nor the other
+    /// way around.
+    gesture: Option<(bool, Instant)>,
     /// The agent's mascot, the kind it's for, and what its box shows since
     /// when, to animate it
     mascot: Option<Mascot>,
@@ -213,6 +219,7 @@ impl App {
             hscroll_version: 0,
             hbars: Vec::new(),
             hbar_grab: None,
+            gesture: None,
             mascot: None,
             mascot_kind: String::new(),
             box_shown: (String::new(), Instant::now()),
@@ -1209,6 +1216,25 @@ impl App {
             }
             _ => m,
         };
+        let sideways = matches!(m.kind, MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight);
+        let wheel = sideways || matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown);
+        if wheel {
+            // sideways steps away from a code block move nothing, and start
+            // no gesture
+            if sideways && self.block_at(m.row).is_none() {
+                return;
+            }
+            let now = Instant::now();
+            match self.gesture {
+                Some((dir, last)) if now.duration_since(last) < GESTURE_REST => {
+                    self.gesture = Some((dir, now));
+                    if dir != sideways {
+                        return;
+                    }
+                }
+                _ => self.gesture = Some((sideways, now)),
+            }
+        }
         // wheel steps add up and apply once per batch of events
         match m.kind {
             MouseEventKind::ScrollDown => {
@@ -2042,6 +2068,32 @@ mod tests {
         h.mouse(MouseEventKind::Up(MouseButton::Left), h.app.origin.0, b.0);
         assert_eq!(h.app.hscroll.get(&1), Some(&0));
         assert_eq!(h.app.doc.cursor.line, 2, "the bar takes the click, not the text");
+    }
+
+    #[test]
+    fn a_scroll_gesture_keeps_its_direction_until_the_wheel_rests() {
+        let long = format!("x = \"{}\"", "a".repeat(80));
+        let text = format!("```py\n{long}\n```\n{}", numbered(80));
+        let mut h = Harness::new(&text, 40, 12);
+        let top = h.app.top;
+        // a sideways swipe over the block, a little diagonal
+        for _ in 0..3 {
+            h.mouse(MouseEventKind::ScrollRight, 5, 3);
+            h.mouse(MouseEventKind::ScrollDown, 5, 3);
+        }
+        h.app.apply_scroll();
+        assert_eq!(h.app.hscroll.get(&0), Some(&6), "the block scrolled");
+        assert_eq!(h.app.top, top, "the draft didn't");
+        // after a rest, the next gesture goes its own way
+        h.app.gesture = None;
+        for _ in 0..3 {
+            h.mouse(MouseEventKind::ScrollDown, 5, 3);
+            h.mouse(MouseEventKind::ScrollRight, 5, 3);
+        }
+        h.app.apply_scroll();
+        h.frame();
+        assert_ne!(h.app.top, top, "the draft scrolled");
+        assert_eq!(h.app.hscroll.get(&0), Some(&6), "the block didn't");
     }
 
     #[test]
