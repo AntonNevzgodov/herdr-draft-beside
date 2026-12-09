@@ -135,8 +135,7 @@ pub struct App {
     find_shown: Option<u64>,
     help: bool,
     /// The optional extras' checklist, while it's shown; the agent kind it
-    /// was last offered for (none before the editor runs, so tests never
-    /// see it); and the download under way
+    /// was last offered for; and the download under way
     extras: Option<Offer>,
     extras_for: Option<String>,
     extras_rx: Option<Receiver<Result<(), String>>>,
@@ -146,6 +145,9 @@ pub struct App {
     update_for: Option<String>,
     /// The editor to reopen the draft in, once the loop ends
     pub relaunch: Option<PathBuf>,
+    /// The loop runs: the update and extras offers come up only then, never
+    /// in tests
+    running: bool,
 }
 
 /// The offer to update the editor to the plugin's version
@@ -341,6 +343,7 @@ impl App {
             update: None,
             update_for: None,
             relaunch: None,
+            running: false,
         }
     }
 
@@ -1843,14 +1846,14 @@ impl App {
                 self.poll_disk();
             }
             self.poll_reply();
-            if self.extras_for.is_some() {
+            if self.running {
                 self.check_version();
             }
         }
         if self.agent.as_ref().is_some_and(|a| a.kind != self.mascot_kind) && !self.mascot_kind.is_empty() {
             self.load_mascot();
         }
-        if self.extras_for.is_some() {
+        if self.running {
             self.offer_extras();
         }
         self.poll_extras();
@@ -1974,6 +1977,7 @@ impl App {
         let _watcher = self.watch_files(tx.clone());
         self.load_logo();
         self.load_mascot();
+        self.running = true;
         self.check_version();
         self.offer_extras();
         if let Some(a) = &self.agent {
