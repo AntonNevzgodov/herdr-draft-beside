@@ -96,6 +96,13 @@ local CONFIG = {
       return M.kind() == 'mrkdwn'
     end,
   },
+  pipe_table = {
+    -- A line between body rows, which tell wrapped rows apart
+    grid = true,
+    -- The delimiter row stays a plain line; centred or right-aligned text
+    -- already shows its alignment
+    alignment_indicator = '─',
+  },
   bullet = {
     icons = { '●', '○', '■' },
     ordered_icons = ordered_label,

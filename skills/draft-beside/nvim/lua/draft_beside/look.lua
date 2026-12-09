@@ -104,6 +104,43 @@ function M.spacer()
   end
 end
 
+-- ── right margin: a blank column, as 'foldcolumn' gives the left ──────────
+-- Neovim has no right margin, so a window of width 0 is split off to the
+-- right of the draft's; its blank separator is the margin, and wrapping and
+-- rich mode's tables fit the draft window's narrower width.
+local margin
+
+function M.margin(win)
+  vim.o.winminwidth = 0
+  vim.opt.fillchars:append({ vert = ' ' })
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].modifiable = false
+  -- Opened 1 wide, the least nvim_open_win takes
+  margin = vim.api.nvim_open_win(buf, false, { split = 'right', win = win, width = 1, focusable = false })
+  vim.api.nvim_win_set_width(margin, 0)
+  vim.wo[margin].winfixwidth = true
+  vim.wo[margin].foldcolumn = '0'
+  vim.wo[margin].statusline = ' '
+  local group = vim.api.nvim_create_augroup('draft_beside_margin', { clear = true })
+  -- A click or a drag on the separator can't move into it or widen it
+  vim.api.nvim_create_autocmd('WinEnter', {
+    group = group,
+    callback = function()
+      if vim.api.nvim_get_current_win() == margin and vim.api.nvim_win_is_valid(win) then
+        vim.api.nvim_set_current_win(win)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd({ 'WinResized', 'VimResized' }, {
+    group = group,
+    callback = function()
+      if vim.api.nvim_win_is_valid(margin) and vim.api.nvim_win_get_width(margin) ~= 0 then
+        vim.api.nvim_win_set_width(margin, 0)
+      end
+    end,
+  })
+end
+
 -- Shows the spacer in windows scrolled to the top
 function M.show_spacer(only_cursor_on_first)
   for _, win in ipairs(d.wins()) do
@@ -254,11 +291,11 @@ function M.setup(buf)
     hi RenderMarkdownCodeInline guifg=#d7af87 guibg=#2a2c34
     hi RenderMarkdownCodeInfo guifg=#7a7f8a
     hi RenderMarkdownBullet guifg=#b0b4bc
-    hi RenderMarkdownDash guifg=#3b3f4a
+    hi RenderMarkdownDash guifg=#87afd7
     hi RenderMarkdownQuote guifg=#5a5f6a
     hi RenderMarkdownLink guifg=#87afd7
-    hi RenderMarkdownTableHead cterm=bold gui=bold guifg=#e0e2ea
-    hi RenderMarkdownTableRow guifg=#3b3f4a
+    hi RenderMarkdownTableHead guifg=#7a7f8e
+    hi RenderMarkdownTableRow guifg=#7a7f8e
     hi RenderMarkdownUnchecked guifg=#7a7f8a
     hi RenderMarkdownChecked guifg=#8ec07c
   ]=])
