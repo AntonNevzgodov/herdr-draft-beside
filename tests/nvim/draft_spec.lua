@@ -1438,6 +1438,51 @@ T.test('Rich mode: nested lists as in Slack: labels by depth across kinds, text 
   end)
 end)
 
+-- The draft window's screen rows from line 1's first on, trailing blanks cut
+local function window_rows(count)
+  vim.cmd('redraw')
+  local info = vim.fn.getwininfo(draft_win)[1]
+  local first = vim.fn.screenpos(draft_win, 1, 1).row
+  local rows = {}
+  for row = first, first + count - 1 do
+    local cells = {}
+    for col = info.wincol + info.textoff, info.wincol + info.width - 1 do
+      cells[#cells + 1] = vim.fn.screenstring(row, col)
+    end
+    rows[#rows + 1] = (table.concat(cells):gsub('%s+$', ''))
+  end
+  return rows
+end
+
+T.test('Rich mode: quotes keep their bar on wrapped rows; Slack folds nested ones into one', function()
+  -- A quote line wrapping onto a second row, whatever the window's width
+  local info = vim.fn.getwininfo(draft_win)[1]
+  local words = {}
+  while #table.concat(words, ' ') < info.width - info.textoff do
+    words[#words + 1] = 'wrap'
+  end
+  local lines = { '> ' .. table.concat(words, ' ') .. ' end', '>> two', '> > three', '', 'x' }
+  local function shown(as)
+    local rows
+    with_rich(as, function()
+      api.nvim_buf_set_lines(d.buf, 0, -1, false, lines)
+      api.nvim_win_set_cursor(draft_win, { #lines, 0 })
+      real_toggle()
+      T.wait(50)
+      rows = window_rows(4)
+    end)
+    return rows
+  end
+  local slack = shown(nil)
+  T.eq('▎ wrap', slack[1]:sub(1, #'▎ wrap'), 'slack: first row')
+  T.eq('▎ wrap', slack[2]:sub(1, #'▎ wrap'), 'slack: wrapped row')
+  T.eq('end', slack[2]:match('%S+$'), 'slack: the quote line ends on the wrapped row')
+  T.eq({ '▎ two', '▎ three' }, { slack[3], slack[4] }, 'slack: nested quotes')
+  local markdown = shown('markdown')
+  T.eq('▎ wrap', markdown[2]:sub(1, #'▎ wrap'), 'markdown: wrapped row')
+  T.eq({ '▎▎ two', '▎ ▎ three' }, { markdown[3], markdown[4] }, 'markdown: nested quotes')
+end)
+
 T.test('Rich mode: URLs, mentions, channels and emoji names keep their colours, outside code', function()
   with_rich(nil, function()
     T.set('see https://x.io/a, @anton in #general :wave: `@not` mail@x.io\nx|')

@@ -86,7 +86,16 @@ local CONFIG = {
     language_icon = false,
     inline_pad = 1,
   },
-  quote = { icon = '▎' },
+  quote = {
+    icon = '▎',
+    -- The bar on every row of a wrapped quote line; look.setup hangs those
+    -- rows under the quote's text so the bar doesn't cover their first letter
+    repeat_linebreak = true,
+    -- Slack shows a quote nested in another as part of it
+    flat = function()
+      return M.kind() == 'mrkdwn'
+    end,
+  },
   bullet = {
     icons = { '●', '○', '■' },
     ordered_icons = ordered_label,

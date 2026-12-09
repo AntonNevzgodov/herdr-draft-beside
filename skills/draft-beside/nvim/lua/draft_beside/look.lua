@@ -129,11 +129,16 @@ function M.setup(buf)
   d.buf = buf
   local dest = d.dest()
   local color = (d.dests[dest] or { '', '#b0b4bc' })[2]
-  -- Line numbers only for docs; messages, comments and emails read as prose
-  for _, win in ipairs(d.wins()) do
-    vim.wo[win].number = dest == 'linear-doc' or dest == 'notion'
-  end
   local rich = require('draft_beside.rich').on
+  for _, win in ipairs(d.wins()) do
+    -- Line numbers only for docs; messages, comments and emails read as prose
+    vim.wo[win].number = dest == 'linear-doc' or dest == 'notion'
+    -- Rich mode: a wrapped quote line's later rows hang under its text. By
+    -- the width of its > markers ('formatlistpat', set below); in Slack's
+    -- one-level quotes, by the bar and its space.
+    local hang = require('draft_beside.rich').kind() == 'mrkdwn' and 'list:2' or 'list:-1'
+    vim.wo[win].breakindentopt = rich and hang or ''
+  end
   vim.api.nvim_buf_call(buf, function()
     -- Rich mode: treesitter, whose highlighting render-markdown.nvim conceals
     -- inline markup through
@@ -141,6 +146,10 @@ function M.setup(buf)
       if vim.bo.filetype ~= 'markdown' then
         vim.bo.filetype = 'markdown'
       end
+      -- A quote's > markers, so its wrapped rows hang under its text, clear
+      -- of the bar rich mode repeats on them. After the filetype, whose
+      -- ftplugin sets a pattern of its own.
+      vim.bo.formatlistpat = [[^\s*\(>\s*\)\+]]
       pcall(vim.treesitter.start, buf, 'markdown')
       return
     end

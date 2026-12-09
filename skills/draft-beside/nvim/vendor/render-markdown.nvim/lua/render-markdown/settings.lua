@@ -1770,6 +1770,7 @@ M.quote = {}
 ---@field icon string|string[]
 ---@field repeat_linebreak boolean
 ---@field highlight string|string[]
+---@field flat? boolean|fun(buf: integer): boolean (draft-beside)
 
 ---@type render.md.quote.Config
 M.quote.default = {
@@ -1798,6 +1799,9 @@ M.quote.default = {
         'RenderMarkdownQuote5',
         'RenderMarkdownQuote6',
     },
+    -- Draws a nested quote as part of the outermost one: no icon of its own, its '>' hidden
+    -- with the whitespace before it. A function gets the buffer. (draft-beside)
+    flat = false,
 }
 
 ---@return render.md.Schema
@@ -1807,6 +1811,7 @@ function M.quote.schema()
             union = { { list = { type = 'string' } }, { type = 'string' } },
         },
         repeat_linebreak = { type = 'boolean' },
+        flat = { optional = true, union = { { type = 'boolean' }, { type = 'function' } } },
         highlight = {
             union = { { list = { type = 'string' } }, { type = 'string' } },
         },

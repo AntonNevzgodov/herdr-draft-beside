@@ -9,6 +9,7 @@ local ts = require('render-markdown.core.ts')
 ---@field icon string
 ---@field highlight string
 ---@field repeat_linebreak? boolean
+---@field flat boolean
 
 ---@class render.md.render.Quote: render.md.Render
 ---@field private config render.md.quote.Config
@@ -28,12 +29,17 @@ function Render:setup()
     local config = callout and callout.config
     local icon = config and config.quote_icon or self.config.icon
     local highlight = config and config.highlight or self.config.highlight
+    local flat = self.config.flat
+    if type(flat) == 'function' then
+        flat = flat(self.context.buf)
+    end
     self.data = {
         callout = callout,
         level = level,
         icon = assert(list.cycle(icon, level)),
         highlight = assert(list.cycle(highlight, level)),
         repeat_linebreak = self.config.repeat_linebreak or nil,
+        flat = flat == true,
     }
     return true
 end
@@ -109,6 +115,16 @@ end
 function Render:marker(node, index)
     local range = node:find('>')[index]
     if not range then
+        return
+    end
+    if self.data.flat and self.data.level > 1 then
+        local line = vim.api.nvim_buf_get_lines(self.context.buf, range[1], range[1] + 1, false)[1]
+        local space = #line:sub(1, range[2]):match('%s*$')
+        self.marks:add(self.config, 'quote', range[1], range[2] - space, {
+            end_row = range[3],
+            end_col = range[4],
+            conceal = '',
+        })
         return
     end
     self.marks:add(self.config, 'quote', range[1], range[2], {
