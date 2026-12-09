@@ -177,6 +177,19 @@ impl App {
         }
     }
 
+    /// The destination's colour (destinations.json)
+    fn dest_color(&self) -> Color {
+        let name = self.name();
+        let dest = name.split(' ').next().unwrap_or("");
+        self.dests
+            .get(dest)
+            .and_then(|d| d.get("color"))
+            .and_then(|v| v.as_str())
+            .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
+            .map(|v| Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+            .unwrap_or(Color::Rgb(0xe5, 0xc0, 0x7b))
+    }
+
     /// The header: the destination's label in its colour, then the target and
     /// the gist the file name gives ("slack #general (release notes)")
     fn header(&self) -> (Vec<Span<'static>>, String) {
@@ -187,10 +200,7 @@ impl App {
         let d = self.dests.get(dest);
         let label = d.and_then(|d| d.get("label")).and_then(|v| v.as_str()).map(str::to_string)
             .unwrap_or_else(|| dest.to_uppercase());
-        let color = d.and_then(|d| d.get("color")).and_then(|v| v.as_str())
-            .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
-            .map(|v| Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
-            .unwrap_or(DIM);
+        let color = self.dest_color();
         let dim = Style::default().fg(DIM);
         let text = Style::default().fg(Color::Rgb(0xe0, 0xe2, 0xea));
         let mut spans = vec![Span::styled(format!("✎ {label}"), Style::default().fg(color).add_modifier(Modifier::BOLD))];
@@ -598,6 +608,7 @@ impl App {
         }
         let sel = self.doc.selection();
         let (found, current) = self.find_marks();
+        let current_bg = self.dest_color();
         let buf = f.buffer_mut();
 
         // header
@@ -638,9 +649,9 @@ impl App {
                     let p = Pos::new(l, src);
                     let within = |(s, e): (Pos, Pos)| p >= s && p < e;
                     if current.is_some_and(within) {
-                        style = style.bg(Color::Rgb(0xe5, 0xc0, 0x7b)).fg(Color::Rgb(0x1c, 0x1c, 0x1c));
+                        style = style.bg(current_bg).fg(Color::Rgb(0x1c, 0x1c, 0x1c));
                     } else if found.iter().any(|m| within(*m)) {
-                        style = style.bg(Color::Rgb(0x4b, 0x46, 0x2a));
+                        style = style.bg(Color::Rgb(0x6b, 0x53, 0x00)).fg(Color::Rgb(0xee, 0xf1, 0xf8));
                     }
                     if sel.is_some_and(within) {
                         style = style.bg(SELECTION);
@@ -703,8 +714,17 @@ impl App {
         if let Some(fd) = &self.find {
             let (lines, (row, col)) = boxes::input_lines(&fd.text, fd.cursor, 30);
             let lines: Vec<Line> = lines.into_iter().map(|l| Line::from(Span::styled(l, text))).collect();
-            let sub = format!("find {}/{}", fd.count.0, fd.count.1);
-            let (x, y, _) = boxes::draw_at(f.buffer_mut(), content, Place::TopRight, &profile, Some(&sub), &lines, 30, Some(30));
+            let count = format!("{}/{}", fd.count.0, fd.count.1);
+            let look = crate::agent::Profile {
+                name: "Find".into(),
+                border: self.dest_color(),
+                text: Color::Rgb(0xe0, 0xe2, 0xea),
+                glyph: String::new(),
+                working: String::new(),
+            };
+            let lines: Vec<Line> =
+                lines.into_iter().map(|l| Line::from(Span::styled(l.to_string(), Style::default().fg(look.text)))).collect();
+            let (x, y, _) = boxes::draw_at(f.buffer_mut(), content, Place::TopRight, &look, Some(&count), &lines, 30, Some(30));
             f.set_cursor_position((x + col as u16, y + row as u16));
             return;
         }
@@ -1527,7 +1547,7 @@ mod tests {
         h.app.doc.cursor = Pos::new(0, 2);
         press(&mut h, KeyCode::Char('f'), KeyModifiers::CONTROL);
         h.typ("beta");
-        assert!(h.frame()[1].contains("find 1/3"), "{}", h.frame()[1]);
+        assert!(h.frame()[1].contains("Find · 1/3") && !h.frame()[1].contains("Agent"), "{}", h.frame()[1]);
         assert_eq!(h.app.doc.cursor, Pos::new(0, 6), "the first match from where find started");
         press(&mut h, KeyCode::Down, KeyModifiers::NONE);
         assert_eq!(h.app.doc.cursor, Pos::new(1, 0), "ignoring case");
@@ -1538,6 +1558,23 @@ mod tests {
         press(&mut h, KeyCode::Char('f'), KeyModifiers::SUPER);
         press(&mut h, KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(h.app.doc.selection(), Some((Pos::new(2, 0), Pos::new(2, 4))), "Esc: back as it was");
+    }
+
+    #[test]
+    fn every_match_is_highlighted_the_current_one_apart() {
+        let mut h = Harness::new("top\nbeta one\nmore beta\nbeta", 60, 10);
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        h.typ("beta");
+        let buf = h.term.backend().buffer().clone();
+        let bgs: Vec<_> = (2..5u16)
+            .map(|y| {
+                let row: String = (0..60u16).map(|x| buf[(x, y)].symbol().to_string()).collect();
+                let x = row.find("beta").unwrap() as u16;
+                buf[(x, y)].bg
+            })
+            .collect();
+        assert!(bgs.iter().all(|c| *c != Color::Reset), "every match has a background: {bgs:?}");
+        assert_ne!(bgs[0], bgs[1], "the current one stands apart");
     }
 
     #[test]
