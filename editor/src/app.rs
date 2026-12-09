@@ -627,9 +627,10 @@ impl App {
     fn drag_bar(&mut self, rows: &[Vec<Row>], y: u16) {
         let (Some(bar), Some(grab)) = (self.bar, self.bar_grab) else { return };
         let at = (y.saturating_sub(bar.y) as usize).saturating_sub(grab);
-        // rounded up: drawn back, the bar's part in view rounds down, and
-        // lands on the row the pointer is at
-        let offset = (at * bar.total).div_ceil(bar.h);
+        // the bar's mapping turned around, rounded the same way, so the part
+        // in view lands on the row the pointer is at
+        let (max, track) = (bar.total - bar.h, (bar.h - bar.size).max(1));
+        let offset = (at.min(track) * max + track / 2) / track;
         self.scroll_to_offset(rows, offset);
     }
 
@@ -770,10 +771,13 @@ impl App {
         let total: usize = rows.iter().map(Vec::len).sum();
         self.bar = None;
         if total > self.height {
+            // the scroll range mapped onto the bar's free track, so the
+            // draft's end puts the part in view at the bottom
             let above = self.offset_from_start(&rows);
             let h = self.height;
-            let size = (h * h / total).max(1);
-            let start = (above * h / total).min(h - size);
+            let size = (h * h / total).clamp(1, h);
+            let (max, track) = (total - h, h - size);
+            let start = (above.min(max) * track + max / 2) / max;
             let x = area.x + area.width - 1;
             self.bar = Some(Bar { x, y: self.origin.1, h, start, size, total });
             for y in 0..h {
@@ -1816,12 +1820,24 @@ mod tests {
             let mut h = Harness::new(&numbered(n), 40, 40);
             let b = h.app.bar.expect("a bar");
             h.mouse(MouseEventKind::Down(MouseButton::Left), b.x, b.y);
-            for y in 0..(b.h - b.size) as u16 {
+            for y in 0..=(b.h - b.size) as u16 {
                 h.mouse(MouseEventKind::Drag(MouseButton::Left), b.x, b.y + y);
                 h.frame();
                 assert_eq!(h.app.bar.unwrap().start, y as usize, "{n} lines, row {y}");
             }
             h.mouse(MouseEventKind::Up(MouseButton::Left), b.x, b.y);
+        }
+    }
+
+    #[test]
+    fn the_bar_is_at_the_bottom_once_the_last_line_is_in_view() {
+        for n in [50, 100, 137, 1000] {
+            let mut h = Harness::new(&numbered(n), 40, 20);
+            h.wheel(true, n);
+            let b = h.app.bar.unwrap();
+            assert_eq!(b.start + b.size, b.h, "{n} lines");
+            h.wheel(false, n);
+            assert_eq!(h.app.bar.unwrap().start, 0, "{n} lines, back at the top");
         }
     }
 
