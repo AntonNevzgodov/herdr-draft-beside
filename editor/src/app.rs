@@ -6,7 +6,7 @@ use crate::changes::changes;
 use crate::doc::{Doc, Pos};
 use crate::highlight::Highlighter;
 use crate::layout::{cursor_xy, hit, line_rows, table_rows, Ctx, Row, DIM, NOTE_COLORS};
-use crate::md::{analyze, Analysis};
+use crate::md::{analyze, analyze_as, Analysis, Dialect};
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -284,9 +284,25 @@ impl App {
         self.send(msg);
     }
 
+    /// How the draft's destination writes: Slack's mrkdwn, plain text for an
+    /// email, a commit message or a text draft, Markdown otherwise
+    fn dialect(&self) -> Dialect {
+        let name = self.name();
+        let dest = name.split(' ').next().unwrap_or("");
+        match dest {
+            "slack" => Dialect::Mrkdwn,
+            "email" => Dialect::Email,
+            "commit" => Dialect::Commit,
+            _ => match self.dests.get(dest).and_then(|d| d.get("markdown")).and_then(|v| v.as_bool()) {
+                Some(false) => Dialect::Plain,
+                _ => Dialect::Markdown,
+            },
+        }
+    }
+
     fn refresh(&mut self) {
         if self.an_version != self.doc.version {
-            self.an = analyze(&self.doc.lines);
+            self.an = analyze_as(&self.doc.lines, self.dialect());
             self.highlighter.apply(&mut self.an, &self.doc.lines);
             self.an_version = self.doc.version;
         }
@@ -1150,6 +1166,21 @@ mod tests {
         h.app.path = PathBuf::from("/tmp/linear-doc (gateway).md");
         let top = h.frame()[0].clone();
         assert!(top.contains("✎ LINEAR DOC · gateway") && top.trim_end().ends_with("markdown"), "{top}");
+    }
+
+    #[test]
+    fn a_draft_is_read_the_way_its_destination_writes() {
+        let dir = std::env::temp_dir().join(format!("draft-editor-dialect-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for (name, raw_stars) in [("slack #x (t).md", false), ("email @a (t).md", true), ("linear-doc (t).md", false)] {
+            let path = dir.join(name);
+            fs::write(&path, "x\n*a* **b**").unwrap();
+            let mut app = App::new(path.clone(), "x\n*a* **b**");
+            app.set_skill_root(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skills/draft-beside"));
+            app.refresh();
+            assert_eq!(!app.an.lines[1].is_hidden(0), raw_stars, "{name}");
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

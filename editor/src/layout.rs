@@ -82,6 +82,12 @@ fn style_of(f: Flags, note: (Color, Color)) -> Style {
     if f.code {
         s = s.fg(CODE_FG).bg(CODE_BG);
     }
+    if f.dim {
+        s = s.fg(DIM);
+    }
+    if f.over {
+        s = s.fg(Color::Rgb(0xff, 0x5f, 0x5f));
+    }
     if f.note {
         s = s.fg(note.1).remove_modifier(Modifier::UNDERLINED);
     }

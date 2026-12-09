@@ -17,6 +17,10 @@ pub struct Flags {
     pub note: bool,
     pub note_bracket: bool,
     pub note_broken: bool,
+    /// Dimmed: an email's header names, Slack's :emoji: names
+    pub dim: bool,
+    /// Past a commit message's 72 columns
+    pub over: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -112,6 +116,8 @@ impl LineInfo {
                 f.note |= s.note;
                 f.note_bracket |= s.note_bracket;
                 f.note_broken |= s.note_broken;
+                f.dim |= s.dim;
+                f.over |= s.over;
             }
         }
         f
@@ -130,17 +136,44 @@ pub struct Analysis {
     pub tables: Vec<Table>,
 }
 
+/// How a destination writes: Markdown, Slack's mrkdwn, or plain text (an
+/// email with its header, a commit message, anything else)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialect {
+    Markdown,
+    Mrkdwn,
+    Email,
+    Commit,
+    Plain,
+}
+
+impl Dialect {
+    pub fn rendered(self) -> bool {
+        matches!(self, Dialect::Markdown | Dialect::Mrkdwn)
+    }
+}
+
 struct Frame {
     range: Range<usize>,
     flags: Flags,
     children: Vec<Range<usize>>,
     icon: Option<&'static str>,
+    /// Markup the dialect doesn't have, shown as typed
+    literal: bool,
 }
 
 pub const LINK_ICON: &str = "󰌹 ";
 pub const IMAGE_ICON: &str = "󰥶 ";
 
 pub fn analyze(lines: &[String]) -> Analysis {
+    analyze_as(lines, Dialect::Markdown)
+}
+
+pub fn analyze_as(lines: &[String], dialect: Dialect) -> Analysis {
+    if !dialect.rendered() {
+        return analyze_plain(lines, dialect);
+    }
+    let slack = dialect == Dialect::Mrkdwn;
     let text = lines.join("\n");
     let mut starts = Vec::with_capacity(lines.len());
     let mut off = 0;
@@ -166,11 +199,18 @@ pub fn analyze(lines: &[String]) -> Analysis {
     let mut styles: Vec<(Range<usize>, Flags)> = Vec::new();
     let mut icons: Vec<(usize, &'static str)> = Vec::new();
 
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    // Slack has no tables
+    let opts = if slack {
+        Options::ENABLE_STRIKETHROUGH
+    } else {
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+    };
     for (ev, r) in Parser::new_ext(&text, opts).into_offset_iter() {
         match ev {
             Event::Start(tag) => {
                 match &tag {
+                    // Slack has no headings: a # line is text
+                    Tag::Heading { .. } if slack => {}
                     Tag::Heading { level, .. } => {
                         let (l0, _) = loc(r.start);
                         let l1 = last_line(&r);
@@ -242,8 +282,13 @@ pub fn analyze(lines: &[String]) -> Analysis {
                         }
                         let mut flags = Flags::default();
                         let mut icon = None;
+                        let mut literal = false;
                         match tag {
+                            // Slack: *bold* and _italic_
+                            Tag::Emphasis if slack && text[r.clone()].starts_with('*') => flags.bold = true,
                             Tag::Emphasis => flags.italic = true,
+                            // Slack writes links as bare URLs
+                            Tag::Link { .. } | Tag::Image { .. } if slack => literal = true,
                             Tag::Strong => flags.bold = true,
                             Tag::Strikethrough => flags.strike = true,
                             Tag::Image { .. } => {
@@ -255,7 +300,7 @@ pub fn analyze(lines: &[String]) -> Analysis {
                                 icon = Some(LINK_ICON);
                             }
                         }
-                        frames.push(Frame { range: r.clone(), flags, children: Vec::new(), icon });
+                        frames.push(Frame { range: r.clone(), flags, children: Vec::new(), icon, literal });
                     }
                     _ => {}
                 }
@@ -264,6 +309,9 @@ pub fn analyze(lines: &[String]) -> Analysis {
                 TagEnd::List(_) => list_depth = list_depth.saturating_sub(1),
                 TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image => {
                     if let Some(mut f) = frames.pop() {
+                        if f.literal {
+                            continue;
+                        }
                         f.children.sort_by_key(|c| c.start);
                         let mut at = f.range.start;
                         for c in &f.children {
@@ -296,7 +344,7 @@ pub fn analyze(lines: &[String]) -> Analysis {
                 let (l, c) = loc(r.start);
                 infos[l].task = Some((c, c + (r.end - r.start), checked));
             }
-            Event::Rule => {
+            Event::Rule if !slack => {
                 let (l, _) = loc(r.start);
                 infos[l].kind = Kind::Rule;
             }
@@ -375,8 +423,75 @@ pub fn analyze(lines: &[String]) -> Analysis {
             mark_urls_and_mentions(&lines[l], info);
         }
     }
+    if slack {
+        for (l, info) in infos.iter_mut().enumerate() {
+            if !matches!(info.kind, Kind::Code | Kind::Fence(_)) {
+                mark_slack_tokens(&lines[l], info);
+            }
+        }
+    }
     mark_notes(lines, &mut infos);
     Analysis { lines: infos, tables }
+}
+
+/// Plain text: nothing rendered; URLs, mentions and notes coloured, an
+/// email's header names dimmed, a commit message's lines past 72 columns
+/// marked
+fn analyze_plain(lines: &[String], dialect: Dialect) -> Analysis {
+    let mut infos = vec![LineInfo::default(); lines.len()];
+    let mut in_header = dialect == Dialect::Email;
+    for (l, info) in infos.iter_mut().enumerate() {
+        let line = &lines[l];
+        if in_header {
+            if line.trim().is_empty() {
+                in_header = false;
+            } else if let Some(colon) = line.find(':') {
+                info.styles.push((0..colon + 1, Flags { dim: true, ..Flags::default() }));
+            }
+        }
+        if dialect == Dialect::Commit {
+            if let Some((at, _)) = line.char_indices().nth(72) {
+                info.styles.push((at..line.len(), Flags { over: true, ..Flags::default() }));
+            }
+        }
+        mark_urls_and_mentions(line, info);
+    }
+    mark_notes(lines, &mut infos);
+    Analysis { lines: infos, tables: Vec::new() }
+}
+
+/// Slack's #channels and :emoji: names
+fn mark_slack_tokens(line: &str, info: &mut LineInfo) {
+    let b = line.as_bytes();
+    let taken = |info: &LineInfo, at: usize| info.flags_at(at).code || info.flags_at(at).link;
+    let mut i = 0;
+    while i < b.len() {
+        let boundary = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+        if b[i] == b'#' && boundary && i + 1 < b.len() && b[i + 1].is_ascii_alphanumeric() && !taken(info, i) {
+            let mut end = i + 1;
+            while end < b.len() && (b[end].is_ascii_alphanumeric() || matches!(b[end], b'_' | b'-' | b'.')) {
+                end += 1;
+            }
+            while matches!(b[end - 1], b'.' | b'-') {
+                end -= 1;
+            }
+            info.styles.push((i..end, Flags { mention: true, ..Flags::default() }));
+            i = end;
+            continue;
+        }
+        if b[i] == b':' && boundary && !taken(info, i) {
+            let mut end = i + 1;
+            while end < b.len() && (b[end].is_ascii_alphanumeric() || matches!(b[end], b'_' | b'-' | b'+')) {
+                end += 1;
+            }
+            if end > i + 1 && end < b.len() && b[end] == b':' {
+                info.styles.push((i..end + 1, Flags { dim: true, ..Flags::default() }));
+                i = end + 1;
+                continue;
+            }
+        }
+        i += line[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+    }
 }
 
 pub const NOTE_OPEN: &str = "⟦";
@@ -579,6 +694,35 @@ mod tests {
         assert!(a.lines[1].flags_at(10).note_broken, "a ⟧ with no ⟦");
         let last = "this⟧ b ⟧ c ⟦".rfind('⟦').unwrap();
         assert!(a.lines[1].flags_at(last).note_broken, "a ⟦ never closed");
+    }
+
+    fn as_dialect(lines: &[&str], d: Dialect) -> Analysis {
+        analyze_as(&lines.iter().map(|s| s.to_string()).collect::<Vec<_>>(), d)
+    }
+
+    #[test]
+    fn slack_reads_stars_as_bold_and_has_no_headings_or_links() {
+        let a = as_dialect(&["*bold* _it_ ~gone~", "# not a heading", "[t](https://x.io) #general :wave:"], Dialect::Mrkdwn);
+        let l = &a.lines[0];
+        assert!(l.flags_at(1).bold && !l.flags_at(1).italic && l.is_hidden(0));
+        assert!(l.flags_at(8).italic && l.flags_at(13).strike);
+        assert_eq!(a.lines[1].kind, Kind::Text);
+        assert!(!a.lines[2].is_hidden(0) && a.lines[2].icons.is_empty(), "a Markdown link stays as typed");
+        assert!(a.lines[2].flags_at(19).mention, "#general");
+        assert!(a.lines[2].flags_at(28).dim, ":wave:");
+        let a = as_dialect(&["about ~3 and ~4 hours"], Dialect::Mrkdwn);
+        assert!(!a.lines[0].flags_at(7).strike, "a ~ meaning about isn't a strike");
+    }
+
+    #[test]
+    fn plain_text_renders_nothing_but_marks_its_destinations_bits() {
+        let a = as_dialect(&["To: ann@x.io", "Subject: *hi*", "", "Body: **not bold**"], Dialect::Email);
+        assert!(a.lines[0].flags_at(1).dim && !a.lines[0].flags_at(5).dim);
+        assert!(!a.lines[1].is_hidden(9) && !a.lines[1].flags_at(10).bold);
+        assert!(!a.lines[3].flags_at(1).dim, "the header ends at the blank line");
+        let long = "x".repeat(80);
+        let a = as_dialect(&[&long], Dialect::Commit);
+        assert!(!a.lines[0].flags_at(71).over && a.lines[0].flags_at(72).over);
     }
 
     #[test]

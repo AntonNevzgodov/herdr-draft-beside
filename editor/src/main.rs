@@ -38,7 +38,7 @@ fn main() -> io::Result<()> {
         }
     }
     let mut terminal = ratatui::init();
-    let _ = execute!(stdout(), EnableMouseCapture, EnableBracketedPaste, SetCursorStyle::SteadyBar);
+    let _ = execute!(stdout(), EnableMouseCapture, EnableBracketedPaste, SetCursorStyle::BlinkingBar);
     let _ = execute!(stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     let result = app.run(&mut terminal);
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
