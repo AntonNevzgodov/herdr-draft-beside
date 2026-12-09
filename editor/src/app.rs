@@ -1608,7 +1608,9 @@ impl App {
                 }
             }
             KeyCode::Enter if ctrl && shift => {
-                self.doc.note();
+                if !self.doc.note() {
+                    self.toast("Notes don't go inside notes");
+                }
             }
             KeyCode::Enter if ctrl => {
                 let place = self.doc.ask_place();

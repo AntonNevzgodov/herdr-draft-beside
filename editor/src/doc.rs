@@ -367,12 +367,22 @@ impl Doc {
         self.delete_range(start, self.cursor, EditKind::Other);
     }
 
+    /// Whether the place is within a note's text: after its ⟦, up to its ⟧
+    pub fn in_note(&self, p: Pos) -> bool {
+        self.note_pairs().iter().any(|&(o, c)| o < p && p <= c)
+    }
+
     /// Ctrl+Shift+Enter: an empty ⟦note⟧ with the cursor inside, or the
-    /// selection wrapped in one with the cursor before its ⟧. Nothing when
-    /// the selection holds a bracket of its own. One undo step.
+    /// selection wrapped in one with the cursor before its ⟧. Notes don't
+    /// nest: nothing inside a note, nor when the selection holds a bracket
+    /// of its own. One undo step.
     pub fn note(&mut self) -> bool {
         const OPEN: &str = "⟦";
         const CLOSE: &str = "⟧";
+        let (a, b) = self.selection().unwrap_or((self.cursor, self.cursor));
+        if self.in_note(a) || self.in_note(b) {
+            return false;
+        }
         match self.selection() {
             Some((a, b)) => {
                 let text = self.selected_text().unwrap_or_default();
@@ -624,6 +634,23 @@ mod tests {
         assert_eq!(d.cursor, Pos::new(0, "hello ⟦world".len()), "typing goes before the ⟧");
         d.undo();
         assert_eq!(d.lines[0], "hello world", "one undo step");
+    }
+
+    #[test]
+    fn notes_dont_nest() {
+        let mut d = doc("a ⟦note⟧ b", 0, "a ⟦no".len());
+        assert!(!d.note(), "inside a note");
+        d.cursor = Pos::new(0, "a ⟦note".len());
+        assert!(!d.note(), "just before its ⟧");
+        d.anchor = Some(Pos::new(0, "a ⟦".len()));
+        assert!(!d.note(), "a selection inside a note");
+        assert_eq!(d.lines[0], "a ⟦note⟧ b");
+        let mut d = doc("a ⟦note⟧ b", 0, "a ⟦note⟧".len());
+        assert!(d.note(), "right after one");
+        assert_eq!(d.lines[0], "a ⟦note⟧⟦⟧ b");
+        let mut d = doc("a ⟦note⟧ b", 0, 2);
+        assert!(d.note(), "right before one");
+        assert_eq!(d.lines[0], "a ⟦⟧⟦note⟧ b");
     }
 
     #[test]
