@@ -12,8 +12,6 @@ use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::backend::Backend;
-use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -33,6 +31,7 @@ use std::time::{Duration, Instant, SystemTime};
 const AUTOSAVE: Duration = Duration::from_millis(300);
 const DISK_CHECK: Duration = Duration::from_secs(3);
 const RESIZE_SETTLE: Duration = Duration::from_millis(30);
+const FRAME: Duration = Duration::from_millis(16);
 
 /// What wakes the editor's loop
 enum Wake {
@@ -1253,17 +1252,21 @@ impl App {
             }));
         }
         let mut dirty = true;
+        let mut drawn = Instant::now() - FRAME;
         while !self.quit {
-            if dirty {
-                // the terminal shows a frame whole, never half drawn: a
-                // resize clears the screen before drawing it again
-                let _ = execute!(io::stdout(), BeginSynchronizedUpdate);
+            // at most one frame per FRAME: a stream of events in between
+            // (a touchpad's scroll) is taken in as one
+            if dirty && drawn.elapsed() >= FRAME {
                 let frame = term.draw(|f| self.draw(f))?.buffer.clone();
                 term.backend_mut().repaint_if_cleared(&frame, self.cursor_at)?;
-                let _ = execute!(io::stdout(), EndSynchronizedUpdate);
                 dirty = false;
+                drawn = Instant::now();
             }
-            let wait = self.next_deadline().saturating_duration_since(Instant::now());
+            let mut due = self.next_deadline();
+            if dirty {
+                due = due.min(drawn + FRAME);
+            }
+            let wait = due.saturating_duration_since(Instant::now());
             let mut wakes: Vec<Wake> = rx.recv_timeout(wait).into_iter().collect();
             wakes.extend(rx.try_iter());
             // a resize comes in a burst while the window is dragged: drawn
