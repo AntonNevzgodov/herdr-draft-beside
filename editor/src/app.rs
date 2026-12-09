@@ -11,6 +11,8 @@ use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::backend::Backend;
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -29,6 +31,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const AUTOSAVE: Duration = Duration::from_millis(300);
 const DISK_CHECK: Duration = Duration::from_secs(3);
+const RESIZE_SETTLE: Duration = Duration::from_millis(30);
 
 /// What wakes the editor's loop
 enum Wake {
@@ -1244,12 +1247,31 @@ impl App {
         let mut dirty = true;
         while !self.quit {
             if dirty {
+                // the terminal shows a frame whole, never half drawn: a
+                // resize clears the screen before drawing it again
+                let _ = execute!(io::stdout(), BeginSynchronizedUpdate);
                 term.draw(|f| self.draw(f))?;
+                let _ = execute!(io::stdout(), EndSynchronizedUpdate);
                 dirty = false;
             }
             let wait = self.next_deadline().saturating_duration_since(Instant::now());
             let mut wakes: Vec<Wake> = rx.recv_timeout(wait).into_iter().collect();
             wakes.extend(rx.try_iter());
+            // a resize comes in a burst while the window is dragged: drawn
+            // once it settles
+            while wakes.iter().any(|w| matches!(w, Wake::Input(Event::Resize(..)))) {
+                match rx.recv_timeout(RESIZE_SETTLE) {
+                    Ok(w) => {
+                        let more = matches!(w, Wake::Input(Event::Resize(..)));
+                        wakes.push(w);
+                        wakes.extend(rx.try_iter());
+                        if !more {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
             let before = self.shown_state();
             if wakes.is_empty() {
                 // a deadline: the working line's seconds move on
