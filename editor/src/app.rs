@@ -101,7 +101,8 @@ pub struct App {
     /// The scroll bar as last drawn, and while it's dragged, where in its
     /// part in view it was grabbed
     bar: Option<Bar>,
-    bar_grab: Option<usize>,
+    /// Where in the part in view it was grabbed, and the pointer's row since
+    bar_grab: Option<(usize, u16)>,
     /// The agent's mascot, the kind it's for, and what its box shows since
     /// when, to animate it
     mascot: Option<Mascot>,
@@ -625,7 +626,12 @@ impl App {
     /// The pointer at row y of the scroll bar: the view follows, the part in
     /// view keeping where it was grabbed under the pointer
     fn drag_bar(&mut self, rows: &[Vec<Row>], y: u16) {
-        let (Some(bar), Some(grab)) = (self.bar, self.bar_grab) else { return };
+        let (Some(bar), Some((grab, last))) = (self.bar, self.bar_grab) else { return };
+        // the view moves only as the pointer does
+        if y == last {
+            return;
+        }
+        self.bar_grab = Some((grab, y));
         let at = (y.saturating_sub(bar.y) as usize).saturating_sub(grab);
         // the bar's mapping turned around, rounded the same way, so the part
         // in view lands on the row the pointer is at
@@ -1147,9 +1153,13 @@ impl App {
             {
                 let b = self.bar.unwrap();
                 let y = (m.row - b.y) as usize;
-                let grab = if y >= b.start && y < b.start + b.size { y - b.start } else { b.size / 2 };
-                self.bar_grab = Some(grab);
-                self.drag_bar(&rows, m.row);
+                if y >= b.start && y < b.start + b.size {
+                    // grabbed: the view stays until the pointer moves
+                    self.bar_grab = Some((y - b.start, m.row));
+                } else {
+                    self.bar_grab = Some((b.size / 2, u16::MAX));
+                    self.drag_bar(&rows, m.row);
+                }
             }
             MouseEventKind::Drag(MouseButton::Left) if self.bar_grab.is_some() => self.drag_bar(&rows, m.row),
             MouseEventKind::Up(MouseButton::Left) if self.bar_grab.is_some() => self.bar_grab = None,
@@ -1827,6 +1837,20 @@ mod tests {
             }
             h.mouse(MouseEventKind::Up(MouseButton::Left), b.x, b.y);
         }
+    }
+
+    #[test]
+    fn grabbing_the_part_in_view_leaves_the_view_until_the_pointer_moves() {
+        let mut h = Harness::new(&numbered(137), 40, 20);
+        h.wheel(true, 7);
+        let top = h.app.top;
+        let b = h.app.bar.unwrap();
+        let on = b.y + (b.start + b.size - 1) as u16;
+        h.mouse(MouseEventKind::Down(MouseButton::Left), b.x, on);
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), b.x, on);
+        h.mouse(MouseEventKind::Up(MouseButton::Left), b.x, on);
+        h.frame();
+        assert_eq!(h.app.top, top, "pressed and let go in place: the view stays");
     }
 
     #[test]
