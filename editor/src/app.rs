@@ -41,6 +41,10 @@ enum Wake {
     Agent,
 }
 
+/// The header's underline and the scroll bar's line; the bar's part in view
+const LINE: Color = Color::Rgb(0x4a, 0x4f, 0x5a);
+const THUMB: Color = Color::Rgb(0xe0, 0xe2, 0xea);
+
 const SELECTION: Color = Color::Rgb(0x3b, 0x4b, 0x6b);
 const SCROLL_STEP: usize = 1;
 
@@ -587,6 +591,12 @@ impl App {
         }
     }
 
+    /// How many rows are scrolled off above the view
+    fn offset_from_start(&self, rows: &[Vec<Row>]) -> usize {
+        let (l, o) = self.top;
+        rows[..l.min(rows.len())].iter().map(Vec::len).sum::<usize>() + o
+    }
+
     /// Rows from p to the end, up to a screenful
     fn rows_below(&self, rows: &[Vec<Row>], p: (usize, usize)) -> usize {
         let mut n = rows[p.0].len() - p.1;
@@ -636,9 +646,11 @@ impl App {
     fn draw(&mut self, f: &mut Frame) {
         self.cursor_at = None;
         let area = f.area();
-        self.width = (area.width as usize).saturating_sub(2).max(10);
-        self.height = (area.height as usize).saturating_sub(2).max(1);
-        self.origin = (area.x + 1, area.y + 1);
+        // the header, a line under it, the text (a margin left, a margin and
+        // the scroll bar right), the footer
+        self.width = (area.width as usize).saturating_sub(4).max(10);
+        self.height = (area.height as usize).saturating_sub(3).max(1);
+        self.origin = (area.x + 1, area.y + 2);
         self.refresh();
         let rows = self.rows();
         self.clamp_top(&rows);
@@ -707,6 +719,26 @@ impl App {
             o += 1;
         }
 
+        // the line under the header
+        let line = Style::default().fg(LINE);
+        buf.set_string(area.x, area.y + 1, "─".repeat(area.width as usize), line);
+
+        // the scroll bar: a thin grey line, the part in view white, when the
+        // draft is longer than the window
+        let total: usize = rows.iter().map(Vec::len).sum();
+        if total > self.height {
+            let above = self.offset_from_start(&rows);
+            let h = self.height;
+            let size = (h * h / total).max(1);
+            let start = (above * h / total).min(h - size);
+            let x = area.x + area.width - 1;
+            for y in 0..h {
+                let on = y >= start && y < start + size;
+                let style = Style::default().fg(if on { THUMB } else { LINE });
+                buf.set_string(x, self.origin.1 + y as u16, "│", style);
+            }
+        }
+
         // footer
         let fy = area.y + area.height - 1;
         let chars = self.doc.lines.iter().map(|l| l.chars().count() + 1).sum::<usize>().saturating_sub(1);
@@ -724,7 +756,7 @@ impl App {
 
         // the agent's box: the request being typed, a reply or notice, or
         // its working line
-        let content = Rect { x: area.x, y: area.y + 1, width: area.width, height: self.height as u16 };
+        let content = Rect { x: area.x, y: self.origin.1, width: area.width.saturating_sub(1), height: self.height as u16 };
         if self.popup.as_ref().is_some_and(|(_, until, _)| until.is_some_and(|t| Instant::now() >= t)) {
             self.popup = None;
         }
@@ -1498,12 +1530,12 @@ mod tests {
     fn each_wheel_step_scrolls_one_row_and_leaves_the_cursor() {
         let mut h = Harness::new(&numbered(100), 40, 12);
         h.wheel(true, 3);
-        assert!(h.frame()[1].contains("line 4"), "three steps, three rows");
+        assert!(h.frame()[2].contains("line 4"), "three steps, three rows");
         assert_eq!(h.app.doc.cursor, Pos::new(0, 0), "the cursor stays where it was");
         h.wheel(true, 50);
-        assert!(h.frame()[1].contains("line 54"), "fifty steps read at once, applied in one go");
+        assert!(h.frame()[2].contains("line 54"), "fifty steps read at once, applied in one go");
         h.wheel(false, 53);
-        assert!(h.frame()[1].contains("line 1 "));
+        assert!(h.frame()[2].contains("line 1 "));
     }
 
     #[test]
@@ -1641,7 +1673,7 @@ mod tests {
         h.app.doc.cursor = Pos::new(0, 2);
         press(&mut h, KeyCode::Char('f'), KeyModifiers::CONTROL);
         h.typ("beta");
-        assert!(h.frame()[1].contains("Find · 1/3") && !h.frame()[1].contains("Agent"), "{}", h.frame()[1]);
+        assert!(h.frame()[2].contains("Find · 1/3") && !h.frame()[2].contains("Agent"), "{}", h.frame()[2]);
         assert_eq!(h.app.doc.cursor, Pos::new(0, 6), "the first match from where find started");
         press(&mut h, KeyCode::Down, KeyModifiers::NONE);
         assert_eq!(h.app.doc.cursor, Pos::new(1, 0), "ignoring case");
@@ -1662,6 +1694,7 @@ mod tests {
         let buf = h.term.backend().buffer().clone();
         let bgs: Vec<_> = (2..5u16)
             .map(|y| {
+                let y = y + 1;
                 let row: String = (0..60u16).map(|x| buf[(x, y)].symbol().to_string()).collect();
                 let x = row.find("beta").unwrap() as u16;
                 buf[(x, y)].bg
@@ -1699,10 +1732,32 @@ mod tests {
     }
 
     #[test]
+    fn a_line_under_the_header_and_a_scroll_bar_showing_the_part_in_view() {
+        let mut h = Harness::new(&numbered(100), 40, 12);
+        assert!(h.frame()[1].chars().all(|c| c == '─'), "the line under the header");
+        let bar = |h: &mut Harness| -> Vec<bool> {
+            h.frame();
+            let buf = h.term.backend().buffer().clone();
+            (2..11u16).map(|y| {
+                assert_eq!(buf[(39, y)].symbol(), "│");
+                buf[(39, y)].fg == THUMB
+            }).collect()
+        };
+        let top = bar(&mut h);
+        assert!(top[0] && !top[8], "at the start, the bar's top part: {top:?}");
+        h.wheel(true, 200);
+        let bottom = bar(&mut h);
+        assert!(!bottom[0] && bottom[8], "at the end, its bottom part: {bottom:?}");
+        let mut short = Harness::new("one line", 40, 12);
+        let buf = { short.frame(); short.term.backend().buffer().clone() };
+        assert_eq!(buf[(39, 3)].symbol(), " ", "no bar when it all fits");
+    }
+
+    #[test]
     fn the_cursor_line_shows_raw_and_others_rendered() {
         let mut h = Harness::new("**bold** one\n**bold** two", 40, 6);
         let screen = h.frame();
-        assert!(screen[1].contains("**bold** one"), "the cursor's line as typed");
-        assert!(screen[2].contains("bold two") && !screen[2].contains("**"), "the next line rendered");
+        assert!(screen[2].contains("**bold** one"), "the cursor's line as typed");
+        assert!(screen[3].contains("bold two") && !screen[3].contains("**"), "the next line rendered");
     }
 }
