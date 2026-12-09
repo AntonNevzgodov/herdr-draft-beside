@@ -98,6 +98,10 @@ pub struct App {
     find: Option<Find>,
     /// Where the last frame put the cursor
     cursor_at: Option<Position>,
+    /// The scroll bar as last drawn, and while it's dragged, where in its
+    /// part in view it was grabbed
+    bar: Option<Bar>,
+    bar_grab: Option<usize>,
     /// The agent's mascot, the kind it's for, and what its box shows since
     /// when, to animate it
     mascot: Option<Mascot>,
@@ -109,6 +113,18 @@ pub struct App {
     last_search: String,
     find_shown: Option<u64>,
     help: bool,
+}
+
+/// The scroll bar on screen: its column and first row, its height, the part
+/// in view (start and size, in its rows), and the draft's height in rows
+#[derive(Clone, Copy)]
+struct Bar {
+    x: u16,
+    y: u16,
+    h: usize,
+    start: usize,
+    size: usize,
+    total: usize,
 }
 
 /// The find box: its text, and where things were when it opened, to go back
@@ -181,6 +197,8 @@ impl App {
             dests: serde_json::Value::Null,
             find: None,
             cursor_at: None,
+            bar: None,
+            bar_grab: None,
             mascot: None,
             mascot_kind: String::new(),
             box_shown: (String::new(), Instant::now()),
@@ -591,6 +609,28 @@ impl App {
         }
     }
 
+    /// Scrolls so this many rows are off above the view, within the draft
+    fn scroll_to_offset(&mut self, rows: &[Vec<Row>], offset: usize) {
+        let total: usize = rows.iter().map(Vec::len).sum();
+        let mut left = offset.min(total.saturating_sub(self.height));
+        for (l, r) in rows.iter().enumerate() {
+            if left < r.len() {
+                self.top = (l, left);
+                return;
+            }
+            left -= r.len();
+        }
+    }
+
+    /// The pointer at row y of the scroll bar: the view follows, the part in
+    /// view keeping where it was grabbed under the pointer
+    fn drag_bar(&mut self, rows: &[Vec<Row>], y: u16) {
+        let (Some(bar), Some(grab)) = (self.bar, self.bar_grab) else { return };
+        let at = (y.saturating_sub(bar.y) as usize).saturating_sub(grab);
+        let offset = at * bar.total / bar.h;
+        self.scroll_to_offset(rows, offset);
+    }
+
     /// How many rows are scrolled off above the view
     fn offset_from_start(&self, rows: &[Vec<Row>]) -> usize {
         let (l, o) = self.top;
@@ -726,12 +766,14 @@ impl App {
         // the scroll bar: a thin grey line, the part in view white, when the
         // draft is longer than the window
         let total: usize = rows.iter().map(Vec::len).sum();
+        self.bar = None;
         if total > self.height {
             let above = self.offset_from_start(&rows);
             let h = self.height;
             let size = (h * h / total).max(1);
             let start = (above * h / total).min(h - size);
             let x = area.x + area.width - 1;
+            self.bar = Some(Bar { x, y: self.origin.1, h, start, size, total });
             for y in 0..h {
                 let on = y >= start && y < start + size;
                 let style = Style::default().fg(if on { THUMB } else { LINE });
@@ -1092,6 +1134,19 @@ impl App {
         }
         let rows = self.rows();
         match m.kind {
+            // the scroll bar: grabbed where it's pressed (its grey line
+            // brings the part in view there first), then dragged
+            MouseEventKind::Down(MouseButton::Left)
+                if self.bar.is_some_and(|b| m.column == b.x && m.row >= b.y && ((m.row - b.y) as usize) < b.h) =>
+            {
+                let b = self.bar.unwrap();
+                let y = (m.row - b.y) as usize;
+                let grab = if y >= b.start && y < b.start + b.size { y - b.start } else { b.size / 2 };
+                self.bar_grab = Some(grab);
+                self.drag_bar(&rows, m.row);
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.bar_grab.is_some() => self.drag_bar(&rows, m.row),
+            MouseEventKind::Up(MouseButton::Left) if self.bar_grab.is_some() => self.bar_grab = None,
             MouseEventKind::Down(MouseButton::Left) => {
                 // a click anywhere cancels the request being typed, and ends
                 // finding where it is
@@ -1751,6 +1806,24 @@ mod tests {
         let mut short = Harness::new("one line", 40, 12);
         let buf = { short.frame(); short.term.backend().buffer().clone() };
         assert_eq!(buf[(39, 3)].symbol(), " ", "no bar when it all fits");
+    }
+
+    #[test]
+    fn the_scroll_bar_drags_the_view_and_leaves_the_cursor() {
+        let mut h = Harness::new(&numbered(100), 40, 12);
+        let b = h.app.bar.expect("a bar");
+        h.mouse(MouseEventKind::Down(MouseButton::Left), b.x, b.y);
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), b.x, b.y + 4);
+        h.frame();
+        let top = h.app.offset_from_start(&h.app.rows());
+        assert_eq!(top, 4 * 100 / 9, "the part in view follows the pointer");
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), b.x, b.y + 20);
+        h.mouse(MouseEventKind::Up(MouseButton::Left), b.x, b.y + 20);
+        assert!(h.frame()[10].contains("line 100"), "dragged past the end: the end");
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 0), "the cursor stays");
+        h.mouse(MouseEventKind::Down(MouseButton::Left), b.x, b.y);
+        h.mouse(MouseEventKind::Up(MouseButton::Left), b.x, b.y);
+        assert!(h.frame()[2].contains("line 1 "), "a click on the grey line jumps there");
     }
 
     #[test]
