@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 diffy = "0.5.2"
+notify = "9.0.0"
 pulldown-cmark = "0.13.6"
 ratatui = "0.30.2"
 serde_json = "1.0.157"

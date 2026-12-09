@@ -49,6 +49,17 @@ fn profile(profiles: &Value, kind: &str) -> Profile {
     }
 }
 
+/// Wakes the editor's loop when news arrives from a background thread
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+type WakerSlot = Arc<Mutex<Option<Waker>>>;
+
+fn wake(slot: &WakerSlot) {
+    let w = slot.lock().unwrap().clone();
+    if let Some(w) = w {
+        w();
+    }
+}
+
 enum Msg {
     Line(String),
     Sent { code: i32, err: String },
@@ -70,6 +81,7 @@ pub struct Agent {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     watcher: Arc<Mutex<Option<Child>>>,
+    waker: WakerSlot,
     pending: VecDeque<String>,
     sending: bool,
     retries: u32,
@@ -116,6 +128,7 @@ impl Agent {
             tx,
             rx,
             watcher: Arc::new(Mutex::new(None)),
+            waker: Arc::new(Mutex::new(None)),
             pending: VecDeque::new(),
             sending: false,
             retries: 0,
@@ -126,6 +139,22 @@ impl Agent {
             work_start: Instant::now(),
             notices: Vec::new(),
         }
+    }
+
+    pub fn set_waker(&self, w: Waker) {
+        *self.waker.lock().unwrap() = Some(w);
+    }
+
+    /// When the agent's state next needs a look without news: a send's
+    /// retry, or a request it hasn't picked up yet
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let mut d = self.retry_at;
+        if self.awaiting && !self.seen_busy && !self.sending {
+            let at = self.awaiting_since + Duration::from_secs(10);
+            let at = if at > Instant::now() { at } else { Instant::now() + Duration::from_secs(10) };
+            d = Some(d.map_or(at, |d| d.min(at)));
+        }
+        d
     }
 
     pub fn linked(&self) -> bool {
@@ -143,6 +172,7 @@ impl Agent {
             return;
         }
         let (bridge, pane, tx, slot) = (self.bridge(), self.pane.clone(), self.tx.clone(), self.watcher.clone());
+        let waker = self.waker.clone();
         thread::spawn(move || loop {
             let child = Command::new("bash")
                 .arg(&bridge)
@@ -158,6 +188,7 @@ impl Agent {
                     if tx.send(Msg::Line(line.trim().to_string())).is_err() {
                         return;
                     }
+                    wake(&waker);
                 }
             }
             if slot.lock().unwrap().is_none() {
@@ -197,7 +228,7 @@ impl Agent {
         self.seen_busy = false;
         self.awaiting_since = Instant::now();
         self.work_start = Instant::now();
-        let (bridge, pane, tx) = (self.bridge(), self.pane.clone(), self.tx.clone());
+        let (bridge, pane, tx, waker) = (self.bridge(), self.pane.clone(), self.tx.clone(), self.waker.clone());
         thread::spawn(move || {
             let out = Command::new("bash").arg(&bridge).args(["send", &pane, &msg]).output();
             let msg = match out {
@@ -205,6 +236,7 @@ impl Agent {
                 Err(e) => Msg::Sent { code: 1, err: e.to_string() },
             };
             let _ = tx.send(msg);
+            wake(&waker);
         });
     }
 

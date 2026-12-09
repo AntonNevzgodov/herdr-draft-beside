@@ -12,12 +12,12 @@ mod md;
 
 use ratatui::crossterm::cursor::SetCursorStyle;
 use ratatui::crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 use std::fs;
-use std::io::{self, stdout};
+use std::io::{self, stdout, Write};
 use std::path::PathBuf;
 
 fn main() -> io::Result<()> {
@@ -38,11 +38,15 @@ fn main() -> io::Result<()> {
         }
     }
     let mut terminal = ratatui::init();
-    let _ = execute!(stdout(), EnableMouseCapture, EnableBracketedPaste, SetCursorStyle::BlinkingBar);
+    // clicks, drags and the wheel; not every pointer move, which would wake
+    // the editor for nothing
+    let _ = stdout().write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+    let _ = execute!(stdout(), EnableBracketedPaste, SetCursorStyle::BlinkingBar);
     let _ = execute!(stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     let result = app.run(&mut terminal);
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
-    let _ = execute!(stdout(), DisableBracketedPaste, DisableMouseCapture, SetCursorStyle::DefaultUserShape);
+    let _ = stdout().write_all(b"\x1b[?1006l\x1b[?1002l\x1b[?1000l");
+    let _ = execute!(stdout(), DisableBracketedPaste, SetCursorStyle::DefaultUserShape);
     ratatui::restore();
     result
 }

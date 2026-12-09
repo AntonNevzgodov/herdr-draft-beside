@@ -22,7 +22,20 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
+
+const AUTOSAVE: Duration = Duration::from_millis(300);
+const DISK_CHECK: Duration = Duration::from_secs(3);
+
+/// What wakes the editor's loop
+enum Wake {
+    Input(Event),
+    Disk,
+    Agent,
+}
 
 const SELECTION: Color = Color::Rgb(0x3b, 0x4b, 0x6b);
 const SCROLL_STEP: usize = 1;
@@ -49,7 +62,10 @@ pub struct App {
     base: String,
     synced: u64,
     last_edit: Instant,
-    last_poll: Instant,
+    /// The draft's size and time on disk when last looked at, and when
+    disk_stat: Option<(SystemTime, u64)>,
+    disk_checked: Instant,
+    disk_changed: bool,
     toast: Option<(String, Instant)>,
     quit: bool,
     /// The rows of every line, kept until the text, the width or the raw
@@ -133,7 +149,9 @@ impl App {
             base: text.replace("\r\n", "\n"),
             synced: 0,
             last_edit: Instant::now(),
-            last_poll: Instant::now(),
+            disk_stat: None,
+            disk_checked: Instant::now(),
+            disk_changed: false,
             toast: None,
             quit: false,
             layout: RefCell::new(None),
@@ -1068,12 +1086,22 @@ impl App {
     }
 
     fn tick(&mut self) {
-        if self.doc.version != self.synced && self.last_edit.elapsed() > Duration::from_millis(300) {
+        if self.doc.version != self.synced && self.last_edit.elapsed() >= AUTOSAVE {
             self.save_now();
         }
-        if self.last_poll.elapsed() > Duration::from_millis(250) {
-            self.last_poll = Instant::now();
-            self.poll_disk();
+        if self.popup.as_ref().is_some_and(|(_, until)| until.is_some_and(|t| Instant::now() >= t)) {
+            self.popup = None;
+        }
+        // the draft is read again only when its size or time changed: the
+        // OS reports changes, and every few seconds it's checked anyway
+        if self.disk_changed || self.disk_checked.elapsed() >= DISK_CHECK {
+            self.disk_changed = false;
+            self.disk_checked = Instant::now();
+            let stat = fs::metadata(&self.path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+            if stat != self.disk_stat {
+                self.disk_stat = stat;
+                self.poll_disk();
+            }
             self.poll_reply();
         }
         if let Some(a) = self.agent.as_mut() {
@@ -1115,32 +1143,102 @@ impl App {
             || self.agent.as_ref().is_some_and(|a| a.working())
     }
 
+    /// When the loop next has something to do with no news: autosave, a
+    /// notice or reply closing, the working line's next second, the agent's
+    /// retry, the disk's check
+    fn next_deadline(&self) -> Instant {
+        let now = Instant::now();
+        let mut d = self.disk_checked + DISK_CHECK;
+        let mut at = |t: Instant| d = d.min(t);
+        if self.doc.version != self.synced {
+            at(self.last_edit + AUTOSAVE);
+        }
+        if let Some((_, Some(until))) = &self.popup {
+            at(*until);
+        }
+        if let Some((_, shown)) = &self.toast {
+            let end = *shown + Duration::from_secs(4);
+            if end > now {
+                at(end);
+            }
+        }
+        if let Some(a) = &self.agent {
+            if a.working() {
+                let secs = a.work_start.elapsed().as_secs() + 1;
+                at(a.work_start + Duration::from_secs(secs));
+            }
+            if let Some(t) = a.next_deadline() {
+                at(t);
+            }
+        }
+        d
+    }
+
+    /// Wakes for news, the file changing on disk (the draft, the agent's
+    /// reply), or the next deadline; with nothing due it sleeps
+    fn watch_files(&self, tx: Sender<Wake>) -> Option<notify::RecommendedWatcher> {
+        use notify::Watcher;
+        let dir = self.path.parent()?.to_path_buf();
+        let names = [self.path.file_name()?.to_owned(), reply_path(&self.path).file_name()?.to_owned()];
+        let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                if ev.paths.iter().any(|p| p.file_name().is_some_and(|n| names.iter().any(|m| m == n))) {
+                    let _ = tx.send(Wake::Disk);
+                }
+            }
+        })
+        .ok()?;
+        w.watch(&dir, notify::RecursiveMode::NonRecursive).ok()?;
+        Some(w)
+    }
+
     pub fn run<B: Backend>(&mut self, term: &mut Terminal<B>) -> io::Result<()>
     where
         io::Error: From<B::Error>,
     {
-        let mut dirty = true;
-        let mut drawn = Instant::now();
-        while !self.quit {
-            if dirty || (self.timed() && drawn.elapsed() >= Duration::from_secs(1)) {
-                term.draw(|f| self.draw(f))?;
-                dirty = false;
-                drawn = Instant::now();
-            }
-            if event::poll(Duration::from_millis(100))? {
-                loop {
-                    let ev = event::read()?;
-                    // the pointer moving changes nothing on screen
-                    let moved = matches!(&ev, Event::Mouse(m) if m.kind == MouseEventKind::Moved);
-                    self.handle(ev);
-                    dirty |= !moved;
-                    if self.quit || !event::poll(Duration::ZERO)? {
+        let (tx, rx) = channel::<Wake>();
+        {
+            let tx = tx.clone();
+            thread::spawn(move || {
+                while let Ok(ev) = event::read() {
+                    if tx.send(Wake::Input(ev)).is_err() {
                         break;
                     }
                 }
-                self.apply_scroll();
+            });
+        }
+        let _watcher = self.watch_files(tx.clone());
+        if let Some(a) = &self.agent {
+            let tx = Mutex::new(tx.clone());
+            a.set_waker(Arc::new(move || {
+                let _ = tx.lock().unwrap().send(Wake::Agent);
+            }));
+        }
+        let mut dirty = true;
+        while !self.quit {
+            if dirty {
+                term.draw(|f| self.draw(f))?;
+                dirty = false;
             }
+            let wait = self.next_deadline().saturating_duration_since(Instant::now());
+            let mut wakes: Vec<Wake> = rx.recv_timeout(wait).into_iter().collect();
+            wakes.extend(rx.try_iter());
             let before = self.shown_state();
+            if wakes.is_empty() {
+                // a deadline: the working line's seconds move on
+                dirty |= self.timed();
+            }
+            for w in wakes {
+                match w {
+                    Wake::Input(ev) => {
+                        dirty |= !matches!(&ev, Event::Mouse(m) if m.kind == MouseEventKind::Moved);
+                        self.handle(ev);
+                    }
+                    Wake::Disk => self.disk_changed = true,
+                    Wake::Agent => {}
+                }
+            }
+            self.apply_scroll();
             self.tick();
             dirty |= self.shown_state() != before;
         }
