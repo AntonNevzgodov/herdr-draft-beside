@@ -4,7 +4,7 @@ Co-write a draft live with [Claude Code](https://code.claude.com) or [Codex](htt
 
 The editor finds out from herdr which agent it's beside and takes on its name, colours and mascot: Claude's orange box and ✻, or Codex's blue one and •. If another agent takes over the pane, the editor follows.
 
-A draft is a chat message, a Linear comment or doc, an email, a GitHub comment, PR description or issue, a commit message, a prompt for another agent, a Notion page, or any other text. The destination sets the formatting and what "finish" means: a saved Slack draft; a Linear comment or document, a GitHub post, a commit, a prompt sent to another herdr agent or a Notion page (each only after you confirm); or the email body or the text on your clipboard. Nothing is sent without you.
+A draft is a chat message, a Linear comment or doc, an email, a GitHub comment, PR description or issue, a commit message, a prompt for another agent, a Notion page, plain Markdown with no destination, or any other text. The destination sets the formatting and what "finish" means: a saved Slack draft; a Linear comment or document, a GitHub post, a commit, a prompt sent to another herdr agent or a Notion page (each only after you confirm); or the email body or the text on your clipboard. Nothing is sent without you.
 
 ## Quick install
 
@@ -60,7 +60,7 @@ The editor is modeless: you're always typing, and the usual macOS keys work (Shi
 | `Ctrl+S` / `Cmd+S` | Ask the agent to look at your edits |
 | `Ctrl+Shift+Enter` | Insert a note to the agent, shown in its colour after its mascot (wraps a selection); the agent acts on it at the next save and removes it |
 | `Ctrl+Z` / `Cmd+Z` | Undo, including the agent's edits; `Ctrl+Shift+Z` / `Cmd+Shift+Z` redo |
-| `Ctrl+T` | Switch between rich mode, the text formatted in place (the header says `markdown` or `mrkdwn`), and text mode, the plain text. Markdown (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode |
+| `Ctrl+T` | Switch between rich mode, the text formatted in place (the header says `markdown` or `mrkdwn`), and text mode, the plain text. Markdown (Linear, GitHub, Notion, prompt, markdown) and Slack drafts open in rich mode |
 | `Ctrl+Q` | Close the draft (saves first) |
 | `Ctrl+Shift+?` | Show keybinds: these keys in a popup; the status line only shows this one |
 

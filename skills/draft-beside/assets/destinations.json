@@ -7,5 +7,6 @@
   "commit": { "label": "COMMIT", "color": "#e5c07b", "icon": "commit.png", "image_id": 4980742, "markdown": false },
   "prompt": { "label": "PROMPT", "color": "#56b6c2", "icon": "prompt.png", "image_id": 4980743, "markdown": true },
   "notion": { "label": "NOTION", "color": "#e0e2ea", "icon": "notion.png", "image_id": 4980744, "markdown": true },
+  "markdown": { "label": "MARKDOWN", "color": "#b0b4bc", "icon": "text.png", "image_id": 4980740, "markdown": true },
   "text": { "label": "TEXT", "color": "#b0b4bc", "icon": "text.png", "image_id": 4980740, "markdown": false }
 }

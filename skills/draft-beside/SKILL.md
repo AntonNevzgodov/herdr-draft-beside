@@ -35,9 +35,10 @@ The file name's first word is the destination. `gist`/`title`/`subject` is 2–5
 | Commit message | `commit (gist).md` | Subject of at most 72 columns (50 is ideal), blank line, body wrapped at 72; the repo's own commit conventions win | `git commit`, after a yes |
 | Prompt for another agent | `prompt <agent or pane> (gist).md` | Markdown, written for an agent: goal, context, constraints, what to report back | Send to that agent, after a yes |
 | Notion page | `notion (title).md` | Markdown with `##` headings | Create or update, after a yes |
+| Markdown, no destination | `markdown (title).md` | Markdown | Copy the text, or save it where the user says |
 | Anything else | `text (gist).md` or `text <target> (gist).md` | The target's own conventions | Copy the text |
 
-Pick from the request: a message to a Slack channel or person is `slack`; an issue comment is `linear`; a Linear document, spec or proposal is `linear-doc`; an email or email address is `email`; a GitHub comment, PR description or issue is `github`; a commit message is `commit`; a task or prompt for another agent is `prompt`; a Notion page is `notion`; everything else (Telegram, a note…) is `text`. If the destination or target is unclear, ask one short question first.
+Pick from the request: a message to a Slack channel or person is `slack`; an issue comment is `linear`; a Linear document, spec or proposal is `linear-doc`; an email or email address is `email`; a GitHub comment, PR description or issue is `github`; a commit message is `commit`; a task or prompt for another agent is `prompt`; a Notion page is `notion`; Markdown with no particular destination (notes, a README section, a doc to keep) is `markdown`; everything else (Telegram, a note…) is `text`. If the destination or target is unclear, ask one short question first.
 
 In every draft, links are full bare URLs and mentions are `@Name`; conversions happen only when finishing. Lists start each item with `- ` (`1. ` when numbered), nested by indenting to the parent item's text; never `•` or another bullet character, which the editor and Slack show as plain text, not a list.
 
@@ -50,7 +51,7 @@ In every draft, links are full bare URLs and mentions are `@Name`; conversions h
 
 The editor offers its optional extras (your mascot, the services' own icons) once, in the pane itself, and downloads them there. If the user asks for them later: `"<skill>/scripts/draft-editor" extras icons` downloads the services' site icons onto this machine (`--remove` restores the generic ones), `"<skill>/scripts/draft-editor" extras mascot <kind>` your emoji from slackmojis.com (`--remove` deletes it); say so and run it after a yes. Open drafts show either once reopened.
 
-Markdown drafts (Linear, GitHub, Notion, prompt) and Slack drafts open in rich mode, the text formatted in place (the editor's header says `markdown` or `mrkdwn`); `Ctrl+T` switches to text mode, the plain text, and back. The file doesn't change, and your edits show in either mode.
+Markdown drafts (Linear, GitHub, Notion, prompt, markdown) and Slack drafts open in rich mode, the text formatted in place (the editor's header says `markdown` or `mrkdwn`); `Ctrl+T` switches to text mode, the plain text, and back. The file doesn't change, and your edits show in either mode.
 
 ## Messages from the editor
 
@@ -81,6 +82,7 @@ Never publish on your own: "send it", "post it", "ship it" and the like mean the
 - **Prompt:** resolve the target with `herdr agent list`, ask "Send this to <agent> (<pane>)?", then `herdr agent prompt <pane> "$(cat <file>)"`.
 - **Notion:** ask where it belongs (parent page) if unknown, then create or update it with the Notion tools after a yes, and give the link.
 - **Text:** `pbcopy` the whole file and say where it was meant to go.
+- **Markdown:** write it to the path the user names (ask first before overwriting a file), or else `pbcopy` the whole file.
 
 Without the tools a finish needs, `pbcopy` the text and say what's left to do.
 

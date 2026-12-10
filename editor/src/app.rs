@@ -2330,7 +2330,7 @@ mod tests {
     fn a_draft_is_read_the_way_its_destination_writes() {
         let dir = std::env::temp_dir().join(format!("draft-editor-dialect-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        for (name, raw_stars) in [("slack #x (t).md", false), ("email @a (t).md", true), ("linear-doc (t).md", false)] {
+        for (name, raw_stars) in [("slack #x (t).md", false), ("email @a (t).md", true), ("linear-doc (t).md", false), ("markdown (t).md", false)] {
             let path = dir.join(name);
             fs::write(&path, "x\n*a* **b**").unwrap();
             let mut app = App::new(path.clone(), "x\n*a* **b**");
