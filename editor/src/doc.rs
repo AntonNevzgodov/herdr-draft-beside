@@ -102,6 +102,23 @@ impl Doc {
         Some(if a < self.cursor { (a, self.cursor) } else { (self.cursor, a) })
     }
 
+    /// Puts the cursor at p; selecting, from where the selection started
+    pub fn move_to(&mut self, p: Pos, select: bool) {
+        if !select {
+            self.anchor = None;
+        } else if self.anchor.is_none() {
+            self.anchor = Some(self.cursor);
+        }
+        self.cursor = self.clamp(p);
+        self.keep_notes_whole();
+    }
+
+    pub fn select_all(&mut self) {
+        let last = self.lines.len() - 1;
+        self.anchor = Some(Pos::new(0, 0));
+        self.cursor = Pos::new(last, self.lines[last].len());
+    }
+
     pub fn selected_text(&self) -> Option<String> {
         let (a, b) = self.selection()?;
         if a.line == b.line {

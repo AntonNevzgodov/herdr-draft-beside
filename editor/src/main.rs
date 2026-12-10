@@ -7,6 +7,7 @@ mod assets;
 mod boxes;
 mod changes;
 mod doc;
+mod edit;
 mod extras;
 mod herdr;
 mod highlight;

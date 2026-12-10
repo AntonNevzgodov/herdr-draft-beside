@@ -7,6 +7,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -95,83 +96,72 @@ pub fn draw_at(
     (rect.x + 2, rect.y + 1, inner)
 }
 
-/// A styled line word-wrapped, each word keeping its style. A line of
+/// Where text breaks to fit width columns, the rows after the first
+/// indented by hang: each row's byte range. It breaks after a space, which
+/// may hang past the edge, and inside a word too long for a row; never
+/// within the first row's hanging part.
+pub fn wrap(text: &str, width: usize, hang: usize) -> Vec<Range<usize>> {
+    let mut rows = Vec::new();
+    let mut start = 0;
+    // the width of text[start..i], and after the row's last space: the
+    // byte, and the width up to it
+    let mut w = 0;
+    let mut brk: Option<(usize, usize)> = None;
+    for (i, g) in text.grapheme_indices(true) {
+        let gw = g.width();
+        let space = g.trim().is_empty();
+        let room = if rows.is_empty() { width } else { width.saturating_sub(hang) };
+        if !space && w + gw > room && i > start {
+            let (at, aw) = brk.unwrap_or((i, w));
+            rows.push(start..at);
+            start = at;
+            w -= aw;
+            brk = None;
+        }
+        w += gw;
+        if space && (!rows.is_empty() || w > hang) {
+            brk = Some((i + g.len(), w));
+        }
+    }
+    rows.push(start..text.len());
+    rows
+}
+
+/// A styled line word-wrapped, each piece keeping its style. A line of
 /// several pieces (a key and what it does) hangs its later rows under the
 /// second piece.
 pub fn wrap_line(line: &Line, width: usize) -> Vec<Line<'static>> {
     let hang = if line.spans.len() > 1 { line.spans[0].width().min(width / 2) } else { 0 };
-    // words with their spaces, as (text, style) pieces
-    let mut words: Vec<Vec<(String, Style)>> = Vec::new();
-    let mut space_next = true;
-    for span in &line.spans {
-        for part in span.content.split_word_bounds() {
-            let is_space = part.trim().is_empty();
-            if words.is_empty() || (space_next && !is_space) {
-                words.push(Vec::new());
-            }
-            words.last_mut().unwrap().push((part.to_string(), span.style));
-            space_next = is_space;
-        }
-    }
-    let mut out: Vec<Vec<(String, Style)>> = vec![Vec::new()];
-    let mut w = 0;
-    for word in words {
-        let ww: usize = word.iter().map(|(t, _)| t.trim_end().width()).sum();
-        if w + ww > width && w > hang {
-            out.push(vec![(" ".repeat(hang), Style::default())]);
-            w = hang;
-        }
-        for (t, st) in word {
-            w += t.width();
-            out.last_mut().unwrap().push((t, st));
-        }
-    }
-    out.into_iter()
-        .map(|pieces| {
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    wrap(&text, width, hang)
+        .into_iter()
+        .enumerate()
+        .map(|(r, row)| {
             let mut spans: Vec<Span<'static>> = Vec::new();
-            for (t, st) in pieces {
-                match spans.last_mut() {
-                    Some(last) if last.style == st => last.content = format!("{}{t}", last.content).into(),
-                    _ => spans.push(Span::styled(t, st)),
+            if r > 0 && hang > 0 {
+                spans.push(Span::raw(" ".repeat(hang)));
+            }
+            let mut at = 0;
+            for s in &line.spans {
+                let (a, b) = (at, at + s.content.len());
+                at = b;
+                let (lo, hi) = (a.max(row.start), b.min(row.end));
+                if lo < hi {
+                    spans.push(Span::styled(s.content[lo - a..hi - a].to_string(), s.style));
                 }
             }
-            if let Some(last) = spans.last_mut() {
-                last.content = last.content.trim_end().to_string().into();
+            // the spaces it breaks after don't show
+            while let Some(last) = spans.last_mut() {
+                let trimmed = last.content.trim_end().to_string();
+                if !trimmed.is_empty() {
+                    last.content = trimmed.into();
+                    break;
+                }
+                spans.pop();
             }
             Line::from(spans)
         })
         .collect()
-}
-
-/// The request input's lines: "› " and the text, broken at the box's width,
-/// and where its cursor (a byte in text) sits: row and column
-pub fn input_lines(text: &str, cursor: usize, width: usize) -> (Vec<String>, (usize, usize)) {
-    let mut lines = vec![String::from("› ")];
-    let mut w = 2;
-    let mut at = (0, 2);
-    for (i, g) in text.grapheme_indices(true) {
-        if i == cursor {
-            at = (lines.len() - 1, w);
-        }
-        let gw = g.width();
-        if w + gw > width {
-            lines.push(String::from("  "));
-            w = 2;
-            if i == cursor {
-                at = (lines.len() - 1, w);
-            }
-        }
-        lines.last_mut().unwrap().push_str(g);
-        w += gw;
-    }
-    if cursor >= text.len() {
-        if w + 1 > width {
-            lines.push(String::from("  "));
-            w = 2;
-        }
-        at = (lines.len() - 1, w);
-    }
-    (lines, at)
 }
 
 #[cfg(test)]
@@ -188,14 +178,5 @@ mod tests {
         assert_eq!(rows[0].to_string(), "Ctrl+F  find the next");
         assert_eq!(rows[1].to_string(), "        one here");
         assert!(rows[1].spans.iter().filter(|s| !s.content.trim().is_empty()).all(|s| s.style == desc));
-    }
-
-    #[test]
-    fn the_input_wraps_under_its_prompt_with_the_cursor_placed() {
-        let (lines, at) = input_lines("hello world", 11, 8);
-        assert_eq!(lines, vec!["› hello ", "  world"]);
-        assert_eq!(at, (1, 7));
-        let (_, at) = input_lines("hello", 0, 20);
-        assert_eq!(at, (0, 2));
     }
 }
