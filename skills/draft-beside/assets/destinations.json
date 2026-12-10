@@ -1,12 +1,71 @@
 {
-  "slack": { "label": "SLACK", "color": "#c49bd6", "icon": "slack.png", "image_id": 4980737, "markdown": false },
-  "linear": { "label": "LINEAR COMMENT", "color": "#8f9bf2", "icon": "linear.png", "image_id": 4980738, "markdown": true },
-  "linear-doc": { "label": "LINEAR DOC", "color": "#8f9bf2", "icon": "linear.png", "image_id": 4980738, "markdown": true },
-  "email": { "label": "EMAIL", "color": "#ef8a80", "icon": "gmail.png", "image_id": 4980739, "markdown": false },
-  "github": { "label": "GITHUB", "color": "#8ec07c", "icon": "github.png", "image_id": 4980741, "markdown": true },
-  "commit": { "label": "COMMIT", "color": "#e5c07b", "icon": "commit.png", "image_id": 4980742, "markdown": false },
-  "prompt": { "label": "PROMPT", "color": "#56b6c2", "icon": "prompt.png", "image_id": 4980743, "markdown": true },
-  "notion": { "label": "NOTION", "color": "#e0e2ea", "icon": "notion.png", "image_id": 4980744, "markdown": true },
-  "markdown": { "label": "MARKDOWN", "color": "#b0b4bc", "icon": "text.png", "image_id": 4980740, "markdown": true },
-  "text": { "label": "TEXT", "color": "#b0b4bc", "icon": "text.png", "image_id": 4980740, "markdown": false }
+  "slack": {
+    "label": "SLACK", "color": "#c49bd6", "icon": "slack.png", "image_id": 4980737, "markdown": false,
+    "header": ["channel", "topic"],
+    "fields": [{ "key": "channel", "required": true }, { "key": "thread" }, { "key": "topic" }]
+  },
+  "linear": {
+    "label": "LINEAR COMMENT", "color": "#8f9bf2", "icon": "linear.png", "image_id": 4980738, "markdown": true,
+    "header": ["issue", "topic"],
+    "fields": [{ "key": "issue", "required": true }, { "key": "topic" }]
+  },
+  "linear-issue": {
+    "label": "LINEAR ISSUE", "color": "#8f9bf2", "icon": "linear.png", "image_id": 4980738, "markdown": true,
+    "header": ["team", "title"],
+    "fields": [
+      { "key": "title", "required": true },
+      { "key": "team", "required": true },
+      { "key": "priority", "values": ["urgent", "high", "medium", "low", "none"] },
+      { "key": "estimate" },
+      { "key": "labels" },
+      { "key": "assignee" },
+      { "key": "project" },
+      { "key": "state" }
+    ]
+  },
+  "linear-doc": {
+    "label": "LINEAR DOC", "color": "#8f9bf2", "icon": "linear.png", "image_id": 4980738, "markdown": true,
+    "header": ["title"],
+    "fields": [{ "key": "title", "required": true }, { "key": "project" }]
+  },
+  "email": {
+    "label": "EMAIL", "color": "#ef8a80", "icon": "gmail.png", "image_id": 4980739, "markdown": false,
+    "header": ["to", "subject"],
+    "fields": [{ "key": "to", "required": true }, { "key": "cc" }, { "key": "subject", "required": true }]
+  },
+  "github": {
+    "label": "GITHUB", "color": "#8ec07c", "icon": "github.png", "image_id": 4980741, "markdown": true,
+    "header": ["repo", "number", "title"],
+    "fields": [
+      { "key": "repo", "required": true },
+      { "key": "kind", "required": true, "values": ["comment", "description", "issue"] },
+      { "key": "number" },
+      { "key": "title" }
+    ]
+  },
+  "commit": {
+    "label": "COMMIT", "color": "#e5c07b", "icon": "commit.png", "image_id": 4980742, "markdown": false,
+    "header": ["topic"],
+    "fields": [{ "key": "topic" }]
+  },
+  "prompt": {
+    "label": "PROMPT", "color": "#56b6c2", "icon": "prompt.png", "image_id": 4980743, "markdown": true,
+    "header": ["agent", "topic"],
+    "fields": [{ "key": "agent", "required": true }, { "key": "topic" }]
+  },
+  "notion": {
+    "label": "NOTION", "color": "#e0e2ea", "icon": "notion.png", "image_id": 4980744, "markdown": true,
+    "header": ["title"],
+    "fields": [{ "key": "title", "required": true }, { "key": "parent" }]
+  },
+  "markdown": {
+    "label": "MARKDOWN", "color": "#b0b4bc", "icon": "text.png", "image_id": 4980740, "markdown": true,
+    "header": ["title"],
+    "fields": [{ "key": "title" }, { "key": "path" }]
+  },
+  "text": {
+    "label": "TEXT", "color": "#b0b4bc", "icon": "text.png", "image_id": 4980740, "markdown": false,
+    "header": ["target", "topic"],
+    "fields": [{ "key": "target" }, { "key": "topic" }]
+  }
 }

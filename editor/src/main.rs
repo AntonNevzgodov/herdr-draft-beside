@@ -17,6 +17,7 @@ mod layout;
 mod mascot;
 mod open;
 mod md;
+mod meta;
 mod term;
 mod update;
 
@@ -33,6 +34,7 @@ use std::path::PathBuf;
 const USAGE: &str = "usage:
   draft-editor open FILE        open the draft in a herdr pane beside the agent's; prints the pane's ID
   draft-editor FILE             edit the draft here
+  draft-editor body FILE        print the draft without its front matter: the text that goes out
   draft-editor hook EVENT       the plugin's hook (prompt, tool, stop), its event on stdin
   draft-editor extras …         download the optional extras (the agents' mascots, the services' icons); see draft-editor extras
   draft-editor --version";
@@ -53,6 +55,10 @@ fn main() -> io::Result<()> {
                     std::process::exit(f.code);
                 }
             }
+        }
+        ["body", file] => {
+            print!("{}", meta::body(&fs::read_to_string(file)?));
+            return Ok(());
         }
         ["hook", event] => {
             let mut input = String::new();

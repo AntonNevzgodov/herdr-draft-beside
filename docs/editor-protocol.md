@@ -8,7 +8,7 @@ The agent is whichever coding agent herdr recognises in the pane the draft was o
 
 `scripts/draft-editor open <file>` (run by the agent) opens a herdr pane beside the agent's and starts the editor in it in place of the pane's shell, so quitting the editor closes the pane. Once, the editor offers a checklist of the optional extras (the agent's mascot, offered once per agent, and the service icons) and downloads the ticked ones itself, showing how far it is, into the data folder (`editor/src/extras.rs`). The editor gets:
 
-- the draft file as its argument: `<dir>/<name>.md`, where `<name>` starts with the destination, one of the keys of `assets/destinations.json` (label, colour, icon and whether it is Markdown), for example `slack #general (release notes).md`
+- the draft file as its argument: `<dir>/<name>.md`, any name (`release-notes.md`); its front matter names the destination (below)
 - `DRAFT_AGENT_PANE`: the agent's herdr pane ID
 - `DRAFT_SKILL`: the skill's folder, for its scripts, and for the plugin's version (`.claude-plugin/plugin.json` two folders up): an editor of another version offers to download the plugin's and reopen the draft in it
 - `DRAFT_AGENT_KIND`: the agent's kind as herdr names it (`claude`, `codex`), empty when herdr didn't recognise one; watching the agent (below) reports any later change
@@ -18,6 +18,8 @@ All paths below are relative to the skill folder (`skills/draft-beside/`) unless
 ## The draft file
 
 The file on disk is the only shared state. The agent edits it with its own file tools at any time.
+
+The draft starts with front matter, `key: value` lines between two `---` lines, the first of them the file's first line. Its `destination` is one of the keys of `assets/destinations.json`, which gives each its label, colour, icon, whether it is Markdown, its `fields` (each a `key`, whether it is `required`, and the `values` it allows, if only some) and the fields the `header` shows. A draft without front matter is plain Markdown. Show the destination's label and the header fields' values at the top; draw the front matter apart from the text, marking a required field that's missing or a value that isn't allowed. The text after it is what goes out; `draft-editor body <file>` prints it.
 
 - **Reload** the agent's changes within about 300 ms, keeping the cursor and scroll, and make each reload one undo step.
 - **Autosave** the user's changes silently (on leaving insert mode, after typing pauses, on focus loss). Autosaves send nothing.

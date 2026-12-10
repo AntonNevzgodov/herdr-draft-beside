@@ -19,14 +19,15 @@
 // else the one Codex pane at work in this directory, as the caller is in the
 // middle of its turn. DRAFT_AGENT_PANE names the pane outright.
 use crate::herdr::Herdr;
+use crate::meta::Meta;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const LABEL: &str = "✎ draft";
 
-/// Why opening failed, and the exit status saying so: 2 for a file name
-/// without a destination, 3 when the agent's pane can't be found, 1 for
+/// Why opening failed, and the exit status saying so: 2 for a draft
+/// whose front matter doesn't name a known destination, 3 when the agent's pane can't be found, 1 for
 /// anything else
 #[derive(Debug, PartialEq)]
 pub struct Failure {
@@ -199,7 +200,7 @@ fn pane_id(v: &Value) -> Option<String> {
     }
 }
 
-/// The destinations a draft's file name can start with
+/// The destinations a draft's front matter can name
 pub fn destinations() -> Vec<String> {
     let d: Value = serde_json::from_str(crate::assets::DESTINATIONS).unwrap_or(Value::Null);
     d.as_object().map(|m| m.iter().filter(|(_, v)| v.is_object()).map(|(k, _)| k.clone()).collect()).unwrap_or_default()
@@ -227,13 +228,17 @@ pub fn open(h: &Herdr, c: &Caller, file: &Path, editor: &Path, wait: Duration) -
         return Err(fail(3, "not running inside a herdr pane"));
     }
     let file = std::path::absolute(c.cwd.join(file)).map_err(|e| fail(1, e.to_string()))?;
-    let name = file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let text = std::fs::read_to_string(&file).map_err(|e| fail(1, format!("{}: {e}", file.display())))?;
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let dest = Meta::parse(&lines).and_then(|m| m.destination().map(str::to_string)).unwrap_or_default();
     let dests = destinations();
-    if !dests.iter().any(|d| name.split(' ').next() == Some(d)) {
-        return Err(fail(2, format!("file name must start with one of: {}: {name}", dests.join(", "))));
+    if !dests.contains(&dest) {
+        return Err(fail(
+            2,
+            format!("the draft must start with front matter naming its destination, one of: {}", dests.join(", ")),
+        ));
     }
     let agent_pane = caller_pane(h, c).map_err(|m| fail(3, m))?;
-    std::fs::OpenOptions::new().create(true).append(true).open(&file).map_err(|e| fail(1, format!("{}: {e}", file.display())))?;
     // empty when herdr doesn't recognise an agent there yet; the editor then
     // learns it from herdr once there is one
     let kind = h.agent_get(&agent_pane).ok().and_then(|a| a.kind).unwrap_or_default();
@@ -425,15 +430,15 @@ mod tests {
         fs::write(dir.join("agent"), "claude idle\n").unwrap();
         process(&dir, "w1:p2", ELSEWHERE, &["draft-editor"]);
         let drafts = draft_dir("split");
-        let pane = open(&h, &caller(drafts.to_str().unwrap()), Path::new("text (hi).md"), Path::new("/bin/draft-editor"), Duration::ZERO);
+        fs::write(drafts.join("hi.md"), "---\ndestination: text\n---\n").unwrap();
+        let pane = open(&h, &caller(drafts.to_str().unwrap()), Path::new("hi.md"), Path::new("/bin/draft-editor"), Duration::ZERO);
         assert_eq!(pane, Ok("w1:p2".into()));
-        assert!(drafts.join("text (hi).md").is_file(), "the file exists");
         let calls = fs::read_to_string(dir.join("calls")).unwrap();
         let split = calls.lines().find(|l| l.starts_with("pane split")).unwrap();
         for part in [
             "--pane w1:p1 --direction right",
             "--no-focus",
-            &format!("--env DRAFT_FILE={}", drafts.join("text (hi).md").display()),
+            &format!("--env DRAFT_FILE={}", drafts.join("hi.md").display()),
             "--env DRAFT_AGENT_PANE=w1:p1",
             "--env DRAFT_AGENT_KIND=claude",
             "--env DRAFT_EDITOR=/bin/draft-editor",
@@ -447,16 +452,19 @@ mod tests {
     }
 
     #[test]
-    fn opening_refuses_a_file_name_without_a_destination_or_outside_herdr() {
+    fn opening_refuses_a_draft_without_a_known_destination_or_outside_herdr() {
         let (h, _) = fake();
         let drafts = draft_dir("refuse");
         let c = caller(drafts.to_str().unwrap());
-        let err = open(&h, &c, Path::new("notes (x).md"), Path::new("/e"), Duration::ZERO).unwrap_err();
-        assert_eq!(err.code, 2);
-        assert!(err.message.starts_with("file name must start with one of: "), "{}", err.message);
-        assert!(!drafts.join("notes (x).md").exists());
+        for text in ["notes", "---\ndestination: fax\n---\n"] {
+            fs::write(drafts.join("x.md"), text).unwrap();
+            let err = open(&h, &c, Path::new("x.md"), Path::new("/e"), Duration::ZERO).unwrap_err();
+            assert_eq!(err.code, 2, "{text}");
+            assert!(err.message.contains("front matter naming its destination, one of: "), "{}", err.message);
+        }
+        assert_eq!(open(&h, &c, Path::new("none.md"), Path::new("/e"), Duration::ZERO).unwrap_err().code, 1, "no file");
         let outside = Caller { in_herdr: false, ..caller("/r") };
-        assert_eq!(open(&h, &outside, Path::new("text (x).md"), Path::new("/e"), Duration::ZERO).unwrap_err().code, 3);
+        assert_eq!(open(&h, &outside, Path::new("x.md"), Path::new("/e"), Duration::ZERO).unwrap_err().code, 3);
         let _ = fs::remove_dir_all(drafts);
     }
 }

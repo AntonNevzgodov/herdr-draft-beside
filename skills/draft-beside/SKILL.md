@@ -1,6 +1,6 @@
 ---
 name: draft-beside
-description: Co-write a draft (Slack, Linear, email, GitHub, commit message, prompt, Notion, any text) with the user in a shared editor pane beside you in herdr. Use when the user says "draft beside" or "draft together", or asks to draft something together.
+description: Co-write a draft (Slack, Linear comment, issue or doc, email, GitHub, commit message, prompt, Notion, any text) with the user in a shared editor pane beside you in herdr. Use when the user says "draft beside" or "draft together", or asks to draft something together.
 ---
 
 # Draft beside
@@ -23,29 +23,38 @@ If `test "${HERDR_ENV:-}" = 1` fails (in Codex: if `herdr agent list`, run with 
 
 ## Destinations
 
-The file name's first word is the destination. `gist`/`title`/`subject` is 2–5 lowercase words; targets have no spaces.
+A draft starts with front matter: `key: value` lines between two `---` lines, naming its destination and that destination's details. Write values as they are, without quotes (`channel: #general`). The text after it is what goes out; the editor shows the front matter as a card and marks a required field that's missing or a value that isn't allowed. Name the file after its gist, 2–5 lowercase words joined by hyphens (`release-notes.md`); the file name carries nothing else.
 
-| Destination | File name | Format | Finish |
+```
+---
+destination: slack
+channel: #general
+topic: release notes
+---
+```
+
+| Destination | Fields (* required) | Format | Finish |
 |---|---|---|---|
-| Slack message | `slack #channel (gist).md`, `slack @person (gist).md` | Slack mrkdwn (`*bold*`, `_italic_`, `` `code` ``, `>` quotes, `- ` lists), no headings | Save a Slack draft |
-| Linear comment | `linear ENG-123 (gist).md` | Markdown, no headings unless long | Post, after a yes |
-| Linear doc | `linear-doc (title).md` | Markdown with `##` headings | Create or update, after a yes |
-| Email | `email @person (subject).md` | Plain text: `To:`, optional `Cc:`, `Subject:`, blank line, body | Copy the body |
-| GitHub | `github owner.repo#42 (gist).md` (comment or PR description), `github owner.repo (title).md` (new issue); a dot joins owner and repo, since a file name can't hold `/` | GitHub Markdown | Post with `gh`, after a yes |
-| Commit message | `commit (gist).md` | Subject of at most 72 columns (50 is ideal), blank line, body wrapped at 72; the repo's own commit conventions win | `git commit`, after a yes |
-| Prompt for another agent | `prompt <agent or pane> (gist).md` | Markdown, written for an agent: goal, context, constraints, what to report back | Send to that agent, after a yes |
-| Notion page | `notion (title).md` | Markdown with `##` headings | Create or update, after a yes |
-| Markdown, no destination | `markdown (title).md` | Markdown | Copy the text, or save it where the user says |
-| Anything else | `text (gist).md` or `text <target> (gist).md` | The target's own conventions | Copy the text |
+| `slack`: Slack message | `channel`* (`#channel` or `@person`), `thread` (the thread's link, for a reply), `topic` | Slack mrkdwn (`*bold*`, `_italic_`, `` `code` ``, `>` quotes, `- ` lists), no headings | Save a Slack draft |
+| `linear`: Linear comment | `issue`* (`ENG-123`), `topic` | Markdown, no headings unless long | Post, after a yes |
+| `linear-issue`: new Linear issue | `title`*, `team`*, `priority` (`urgent`, `high`, `medium`, `low`, `none`), `estimate`, `labels` (`[bug, api]`), `assignee`, `project`, `state` | Markdown: the description | Create it, after a yes |
+| `linear-doc`: Linear doc | `title`*, `project` | Markdown with `##` headings | Create or update, after a yes |
+| `email`: Email | `to`*, `cc`, `subject`* | Plain text: the body | Copy the body |
+| `github`: GitHub | `repo`* (`owner/repo`), `kind`* (`comment`, `description` for a PR's, `issue` for a new one), `number` (the issue or PR), `title` (a new issue's) | GitHub Markdown | Post with `gh`, after a yes |
+| `commit`: Commit message | `topic` | Subject of at most 72 columns (50 is ideal), blank line, body wrapped at 72; the repo's own commit conventions win | `git commit`, after a yes |
+| `prompt`: Prompt for another agent | `agent`* (its name or pane), `topic` | Markdown, written for an agent: goal, context, constraints, what to report back | Send to that agent, after a yes |
+| `notion`: Notion page | `title`*, `parent` | Markdown with `##` headings | Create or update, after a yes |
+| `markdown`: Markdown, no destination | `title`, `path` (where it's saved) | Markdown | Save it to `path`, or copy it |
+| `text`: Anything else | `target`, `topic` | The target's own conventions | Copy the text |
 
-Pick from the request: a message to a Slack channel or person is `slack`; an issue comment is `linear`; a Linear document, spec or proposal is `linear-doc`; an email or email address is `email`; a GitHub comment, PR description or issue is `github`; a commit message is `commit`; a task or prompt for another agent is `prompt`; a Notion page is `notion`; Markdown with no particular destination (notes, a README section, a doc to keep) is `markdown`; everything else (Telegram, a note…) is `text`. If the destination or target is unclear, ask one short question first.
+Pick from the request: a message to a Slack channel or person is `slack`; an issue comment is `linear`; a new Linear issue or ticket is `linear-issue`; a Linear document, spec or proposal is `linear-doc`; an email or email address is `email`; a GitHub comment, PR description or issue is `github`; a commit message is `commit`; a task or prompt for another agent is `prompt`; a Notion page is `notion`; Markdown with no particular destination (notes, a README section, a doc to keep) is `markdown`; everything else (Telegram, a note…) is `text`. If the destination or a required field is unclear, ask one short question first, or leave the field empty for the user to fill in.
 
 In every draft, links are full bare URLs and mentions are `@Name`; conversions happen only when finishing. Lists start each item with `- ` (`1. ` when numbered), nested by indenting to the parent item's text; never `•` or another bullet character, which the editor and Slack show as plain text, not a list.
 
 ## Opening
 
-1. Write the initial content (or nothing) to `<drafts>/<file name>`.
-2. Run `"<skill>/scripts/draft-editor" open "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses unknown destination prefixes. The first time it downloads the editor built for this plugin version. If `open` can't tell which pane you run in (Codex: several Codex panes at work in this directory), ask the user which pane is yours and run it again with `DRAFT_AGENT_PANE=<pane id>` in front. Don't take the ID from your own `$HERDR_PANE_ID`: under Codex's shared daemon it can be another pane's.
+1. Write the front matter and the initial content (or none) to `<drafts>/<file name>`.
+2. Run `"<skill>/scripts/draft-editor" open "<full path>"`. It opens the editor beside this pane (further drafts stack below), prints the pane ID and refuses a draft whose front matter doesn't name a known destination. The first time it downloads the editor built for this plugin version. If `open` can't tell which pane you run in (Codex: several Codex panes at work in this directory), ask the user which pane is yours and run it again with `DRAFT_AGENT_PANE=<pane id>` in front. Don't take the ID from your own `$HERDR_PANE_ID`: under Codex's shared daemon it can be another pane's.
 3. With several drafts open, say which pane holds which.
 4. The first time in a session, give the keys in one line: `Ctrl+Enter` = ask about the selection (or a note on the whole draft), `Ctrl+Shift+Enter` = note to you, `Ctrl+R` = last reply, `Cmd+S` = look at my edits, `Cmd+Z` also undoes your edits, `Cmd+F` = find, `Ctrl+T` = rich / text mode (Markdown and Slack drafts), `Ctrl+Shift+?` = show keybinds.
 
@@ -68,23 +77,25 @@ The file is `<drafts>/<name>.md`. "Edited" or "look" in chat counts as a save.
 
 1. When a message names a diff, read the diff, not the whole draft; "no changes since your last look" needs no read at all. Before an edit, read only the lines you change (Claude Code: Read with offset and limit; Codex: `apply_patch` needs no read). Without a diff, read the draft right before every edit. The file on disk is the truth; never revert the user's changes. Prefer small edits; if one fails because the editor autosaved, read those lines again and redo it.
 2. On a save, `⟦…⟧` passages are notes to you: quote them in chat as a blockquote, act on them, and remove each note including its brackets in the same edit. The removal is expected, so the reply never mentions it. Without notes, respect the user's wording and fix only clear problems.
-3. Reply in one to three short lines ("Looks good", what was fixed, or what changed and why), never repeating draft text. Write it to `<drafts>/.<name>.reply` after the last edit: a dot, the draft's file name without `.md`, then `.reply` (`.slack #general (release notes).reply`). Name that path literally in the tool call, where the plugin's hook looks for it, and give the same text in chat. Every `[draft]` message gets a reply file for the draft it names (other drafts changed along the way get their own); a request typed in this pane gets a chat answer only.
+3. Reply in one to three short lines ("Looks good", what was fixed, or what changed and why), never repeating draft text. Write it to `<drafts>/.<name>.reply` after the last edit: a dot, the draft's file name without `.md`, then `.reply` (`.release-notes.reply`). Name that path literally in the tool call, where the plugin's hook looks for it, and give the same text in chat. Every `[draft]` message gets a reply file for the draft it names (other drafts changed along the way get their own); a request typed in this pane gets a chat answer only.
 
 ## Finishing
 
 Never publish on your own: "send it", "post it", "ship it" and the like mean the Finish step above; anything more needs a clear yes. While the draft still contains `⟦` or `⟧`, don't finish: tell the user.
 
-- **Slack:** with Claude's Slack connector: `slack_send_message_draft` (load it via ToolSearch) reads standard Markdown, not mrkdwn, so convert a copy of the text first: `*bold*` → `**bold**`, `~strike~` → `~~strike~~`, and a `*` that isn't bold escaped (`2\*3`); `_italic_`, code, quotes and lists stay. Replace each `@Name` with `<@USER_ID>` (`slack_search_users`) and each `#channel` with `<#CHANNEL_ID>` (`slack_search_channels`). Save it with `slack_send_message_draft` (a DM's channel is the user's ID), then give the link `slack://channel?team=<TEAM_ID>&id=<CHANNEL_ID>`, adding `&message=<thread_ts>` for a thread reply. `<TEAM_ID>` (T…) is in the Slack app's `~/Library/Application Support/Slack/storage/root-state.json` (`workspaces`). Post for real only after a clear yes. With other Slack tools (Codex's Slack app), save a draft the same way if they can; if they can only post, ask first. Without Slack tools, `pbcopy` the text and say where it goes.
-- **Linear:** ask "Post this as a comment on ENG-123?" (or, for a doc, where it belongs) and only after a yes post it with the Linear tools (Claude's connector: `save_comment` / `save_document`); then give the link.
-- **Email:** `pbcopy` the body and give `To:`/`Cc:`/`Subject:` in one line.
-- **GitHub:** ask first, then `gh issue comment 42 -R owner/repo --body-file <file>` for a comment (issues and PRs alike), `gh pr edit 42 -R owner/repo --body-file <file>` for a PR description, or for a new issue `gh issue create -R owner/repo --title "<title>" --body-file <file>` (the title from the file name unless the user gives one); then give the link.
-- **Commit:** in the session's repo, show what is staged (`git status --short`) and ask "Commit the staged changes with this message?"; then `git commit -F <file>` (`--amend` only when asked), and give the commit's short hash.
-- **Prompt:** resolve the target with `herdr agent list`, ask "Send this to <agent> (<pane>)?", then `herdr agent prompt <pane> "$(cat <file>)"`.
-- **Notion:** ask where it belongs (parent page) if unknown, then create or update it with the Notion tools after a yes, and give the link.
-- **Text:** `pbcopy` the whole file and say where it was meant to go.
-- **Markdown:** write it to the path the user names (ask first before overwriting a file), or else `pbcopy` the whole file.
+What goes out is the body: `"<skill>/scripts/draft-editor" body "<file>"` prints the draft without its front matter (`<body>` below); never send the front matter itself. The details come from its fields.
 
-Without the tools a finish needs, `pbcopy` the text and say what's left to do.
+- **Slack:** with Claude's Slack connector: `slack_send_message_draft` (load it via ToolSearch) reads standard Markdown, not mrkdwn, so convert a copy of the body first: `*bold*` → `**bold**`, `~strike~` → `~~strike~~`, and a `*` that isn't bold escaped (`2\*3`); `_italic_`, code, quotes and lists stay. Replace each `@Name` with `<@USER_ID>` (`slack_search_users`) and each `#channel` with `<#CHANNEL_ID>` (`slack_search_channels`). Save it with `slack_send_message_draft` to `channel` (a DM's channel is the user's ID; with `thread`, as a reply in it), then give the link `slack://channel?team=<TEAM_ID>&id=<CHANNEL_ID>`, adding `&message=<thread_ts>` for a thread reply. `<TEAM_ID>` (T…) is in the Slack app's `~/Library/Application Support/Slack/storage/root-state.json` (`workspaces`). Post for real only after a clear yes. With other Slack tools (Codex's Slack app), save a draft the same way if they can; if they can only post, ask first. Without Slack tools, `pbcopy` the body and say where it goes.
+- **Linear:** ask "Post this as a comment on ENG-123?", "Create this issue in <team>?" (naming its priority, estimate and other fields set) or, for a doc, where it belongs; only after a yes do it with the Linear tools (Claude's connector: `save_comment`, `save_issue` with the fields and the body as its description, `save_document`); then give the link.
+- **Email:** `pbcopy` the body and give `to`, `cc` and `subject` in one line.
+- **GitHub:** ask first, then by `kind`: `gh issue comment <number> -R <repo> --body-file <(<body>)` for a comment (issues and PRs alike), `gh pr edit <number> -R <repo> --body-file <(<body>)` for a PR description, or `gh issue create -R <repo> --title "<title>" --body-file <(<body>)` for a new issue; then give the link.
+- **Commit:** in the session's repo, show what is staged (`git status --short`) and ask "Commit the staged changes with this message?"; then `<body> | git commit -F -` (`--amend` only when asked), and give the commit's short hash.
+- **Prompt:** resolve `agent` with `herdr agent list`, ask "Send this to <agent> (<pane>)?", then `herdr agent prompt <pane> "$(<body>)"`.
+- **Notion:** ask where it belongs if `parent` is empty, then create or update it with the Notion tools after a yes, and give the link.
+- **Text:** `<body> | pbcopy` and say where it was meant to go.
+- **Markdown:** with a `path` (or one the user names), write the body there, asking first before overwriting a file; otherwise `<body> | pbcopy`.
+
+Without the tools a finish needs, `<body> | pbcopy` and say what's left to do.
 
 ## Cleanup
 

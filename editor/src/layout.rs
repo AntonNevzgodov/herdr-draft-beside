@@ -16,6 +16,7 @@ const LINK: Color = Color::Rgb(0x7a, 0xa2, 0xf7);
 const CODE_FG: Color = Color::Rgb(0xe0, 0xaf, 0x68);
 const CODE_BG: Color = Color::Rgb(0x2a, 0x2d, 0x36);
 const BLOCK_BG: Color = Color::Rgb(0x23, 0x26, 0x2e);
+const WRONG: Color = Color::Rgb(0xff, 0x5f, 0x5f);
 const MENTION: Color = Color::Rgb(0x87, 0xd7, 0xff);
 
 fn callout_look(c: Callout) -> (&'static str, Color) {
@@ -92,7 +93,7 @@ fn style_of(f: Flags, note: (Color, Color)) -> Style {
         s = s.fg(DIM);
     }
     if f.over {
-        s = s.fg(Color::Rgb(0xff, 0x5f, 0x5f));
+        s = s.fg(WRONG);
     }
     if f.note {
         s = s.fg(note.1).remove_modifier(Modifier::UNDERLINED);
@@ -101,7 +102,7 @@ fn style_of(f: Flags, note: (Color, Color)) -> Style {
         s = s.fg(note.0);
     }
     if f.note_broken {
-        s = s.fg(Color::Rgb(0xff, 0x5f, 0x5f)).add_modifier(Modifier::BOLD);
+        s = s.fg(WRONG).add_modifier(Modifier::BOLD);
     }
     s
 }
@@ -268,6 +269,34 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
             let mut atoms = vec![Atom { sym: "─".into(), w: 1, style: Style::default().fg(RULE), src: Some(0), target: None }];
             atoms.extend((1..width).map(|_| Atom::deco("─", Style::default().fg(RULE))));
             vec![Row { atoms, start: 0, end: len, fill: None, hbar: None }]
+        }
+        // front matter: a card, its fences the top and bottom edges, the
+        // bottom one naming the fields the destination still needs
+        Kind::MetaFence { open } => {
+            let edge = Style::default().fg(RULE);
+            let mut atoms = vec![Atom { sym: if *open { "╭" } else { "╰" }.into(), w: 1, style: edge, src: Some(0), target: None }];
+            if !*open && !ctx.an.missing.is_empty() {
+                atoms.push(Atom::deco("─ ", edge));
+                let note = format!("missing: {} ", ctx.an.missing.join(", "));
+                atoms.extend(note.graphemes(true).map(|g| Atom::deco(g, Style::default().fg(WRONG))));
+            }
+            while wsum(&atoms) < width {
+                atoms.push(Atom::deco("─", edge));
+            }
+            atoms.truncate(width);
+            vec![Row { atoms, start: 0, end: len, fill: None, hbar: None }]
+        }
+        Kind::MetaField { value, label } => {
+            let edge = Atom::deco("│ ", Style::default().fg(RULE));
+            let mut lead = vec![edge.clone()];
+            if *value > 0 {
+                lead.extend(inline(text, 0..*value, info, false, Style::default(), ctx));
+                let pad = (label + 2).saturating_sub(wsum(&lead) - edge.w);
+                lead.push(Atom::deco(&" ".repeat(pad), Style::default()));
+            }
+            let hanging = vec![edge, Atom::deco(&" ".repeat((wsum(&lead) - 2).min(width / 2)), Style::default())];
+            let atoms = inline(text, *value..len, info, false, Style::default(), ctx);
+            wrap(lead, &hanging, atoms, width, len)
         }
         // a code block wider than the window: its closing fence is its
         // horizontal scroll bar, the part in view white

@@ -1,8 +1,10 @@
 // What each line of the draft is in Markdown, for drawing it rendered: its
 // kind, its quote and list prefixes, and the byte ranges to hide (syntax such
 // as ** or a link's URL) or to style.
+use crate::meta::{split_field, Meta};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Flags {
@@ -17,9 +19,10 @@ pub struct Flags {
     pub note: bool,
     pub note_bracket: bool,
     pub note_broken: bool,
-    /// Dimmed: an email's header names, Slack's :emoji: names
+    /// Dimmed: front matter keys, Slack's :emoji: names
     pub dim: bool,
-    /// Past a commit message's 72 columns
+    /// Wrong: past a commit message's 72 columns, a value the destination
+    /// doesn't allow
     pub over: bool,
 }
 
@@ -33,6 +36,11 @@ pub enum Kind {
     Code,
     Rule,
     Table(usize),
+    /// Front matter's opening or closing ---
+    MetaFence { open: bool },
+    /// A front matter line: where its value starts (0 when it isn't a
+    /// field), and the widest key's width, for the values to line up
+    MetaField { value: usize, label: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -140,15 +148,16 @@ pub struct Table {
 pub struct Analysis {
     pub lines: Vec<LineInfo>,
     pub tables: Vec<Table>,
+    /// The destination's required fields the front matter lacks
+    pub missing: Vec<String>,
 }
 
-/// How a destination writes: Markdown, Slack's mrkdwn, or plain text (an
-/// email with its header, a commit message, anything else)
+/// How a destination writes: Markdown, Slack's mrkdwn, or plain text (a
+/// commit message, anything else)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialect {
     Markdown,
     Mrkdwn,
-    Email,
     Commit,
     Plain,
 }
@@ -175,7 +184,40 @@ pub fn analyze(lines: &[String]) -> Analysis {
     analyze_as(lines, Dialect::Markdown)
 }
 
+/// The draft as its dialect reads it, the front matter apart: its lines
+/// are read as blank, then marked as front matter
 pub fn analyze_as(lines: &[String], dialect: Dialect) -> Analysis {
+    let Some(meta) = Meta::parse(lines) else { return analyze_body(lines, dialect) };
+    let mut blanked = lines.to_vec();
+    blanked[..meta.end].iter_mut().for_each(String::clear);
+    let mut a = analyze_body(&blanked, dialect);
+    mark_meta(lines, meta.end, &mut a.lines);
+    a
+}
+
+fn mark_meta(lines: &[String], end: usize, infos: &mut [LineInfo]) {
+    let fields: Vec<Option<(usize, usize)>> = lines[..end].iter().map(|l| split_field(l)).collect();
+    let label = (1..end - 1).filter_map(|i| fields[i].map(|(colon, _)| lines[i][..colon].trim_end().width())).max().unwrap_or(0);
+    for (i, info) in infos[..end].iter_mut().enumerate() {
+        *info = LineInfo::default();
+        if i == 0 || i == end - 1 {
+            info.kind = Kind::MetaFence { open: i == 0 };
+            continue;
+        }
+        let value = match fields[i] {
+            Some((colon, value)) => {
+                info.styles.push((0..colon, Flags { dim: true, ..Flags::default() }));
+                info.hidden.push(colon..value);
+                value
+            }
+            None => 0,
+        };
+        info.kind = Kind::MetaField { value, label };
+        mark_urls_and_mentions(&lines[i], info);
+    }
+}
+
+fn analyze_body(lines: &[String], dialect: Dialect) -> Analysis {
     if !dialect.rendered() {
         return analyze_plain(lines, dialect);
     }
@@ -440,24 +482,15 @@ pub fn analyze_as(lines: &[String], dialect: Dialect) -> Analysis {
         }
     }
     mark_notes(lines, &mut infos);
-    Analysis { lines: infos, tables }
+    Analysis { lines: infos, tables, missing: Vec::new() }
 }
 
-/// Plain text: nothing rendered; URLs, mentions and notes coloured, an
-/// email's header names dimmed, a commit message's lines past 72 columns
-/// marked
+/// Plain text: nothing rendered; URLs, mentions and notes coloured, a
+/// commit message's lines past 72 columns marked
 fn analyze_plain(lines: &[String], dialect: Dialect) -> Analysis {
     let mut infos = vec![LineInfo::default(); lines.len()];
-    let mut in_header = dialect == Dialect::Email;
     for (l, info) in infos.iter_mut().enumerate() {
         let line = &lines[l];
-        if in_header {
-            if line.trim().is_empty() {
-                in_header = false;
-            } else if let Some(colon) = line.find(':') {
-                info.styles.push((0..colon + 1, Flags { dim: true, ..Flags::default() }));
-            }
-        }
         if dialect == Dialect::Commit {
             if let Some((at, _)) = line.char_indices().nth(72) {
                 info.styles.push((at..line.len(), Flags { over: true, ..Flags::default() }));
@@ -466,7 +499,7 @@ fn analyze_plain(lines: &[String], dialect: Dialect) -> Analysis {
         mark_urls_and_mentions(line, info);
     }
     mark_notes(lines, &mut infos);
-    Analysis { lines: infos, tables: Vec::new() }
+    Analysis { lines: infos, tables: Vec::new(), missing: Vec::new() }
 }
 
 /// Slack's #channels and :emoji: names
@@ -726,13 +759,24 @@ mod tests {
 
     #[test]
     fn plain_text_renders_nothing_but_marks_its_destinations_bits() {
-        let a = as_dialect(&["To: ann@x.io", "Subject: *hi*", "", "Body: **not bold**"], Dialect::Email);
-        assert!(a.lines[0].flags_at(1).dim && !a.lines[0].flags_at(5).dim);
-        assert!(!a.lines[1].is_hidden(9) && !a.lines[1].flags_at(10).bold);
-        assert!(!a.lines[3].flags_at(1).dim, "the header ends at the blank line");
+        let a = as_dialect(&["Body: **not bold** @Ann"], Dialect::Plain);
+        assert!(!a.lines[0].is_hidden(6) && !a.lines[0].flags_at(8).bold);
+        assert!(a.lines[0].flags_at(20).mention);
         let long = "x".repeat(80);
         let a = as_dialect(&[&long], Dialect::Commit);
         assert!(!a.lines[0].flags_at(71).over && a.lines[0].flags_at(72).over);
+    }
+
+    #[test]
+    fn front_matter_is_marked_apart_and_the_text_after_it_read_as_usual() {
+        let a = an(&["---", "destination: slack", "to: @Ann", "# not a heading", "---", "# Title"]);
+        assert_eq!(a.lines[0].kind, Kind::MetaFence { open: true });
+        assert_eq!(a.lines[4].kind, Kind::MetaFence { open: false });
+        assert_eq!(a.lines[1].kind, Kind::MetaField { value: 13, label: 11 });
+        assert!(a.lines[1].flags_at(0).dim && a.lines[1].is_hidden(11) && !a.lines[1].flags_at(13).dim);
+        assert!(a.lines[2].flags_at(5).mention);
+        assert_eq!(a.lines[3].kind, Kind::MetaField { value: 0, label: 11 });
+        assert_eq!(a.lines[5].kind, Kind::Heading(1));
     }
 
     #[test]

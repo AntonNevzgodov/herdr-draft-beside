@@ -1,6 +1,6 @@
 {
   "name": "draft-beside",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Co-write a draft live with Claude Code or Codex: you in a terminal editor in a herdr pane, the agent editing the same file beside you.",
   "author": {
     "name": "Anton Nevzgodov",

@@ -10,7 +10,8 @@ use crate::doc::{Doc, Pos};
 use crate::edit::{Edit, Field, Motion};
 use crate::highlight::Highlighter;
 use crate::layout::{Atom, block_width, cursor_xy, hbar_offset, hbar_thumb, hit, line_rows, table_rows, Ctx, Row, DIM, NOTE_COLORS};
-use crate::md::{analyze, analyze_as, Analysis, Dialect};
+use crate::md::{analyze, analyze_as, Analysis, Dialect, Flags, Kind};
+use crate::meta::{self, Meta};
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -297,7 +298,12 @@ struct LayoutKey {
 
 impl App {
     pub fn new(path: PathBuf, text: &str) -> Self {
-        let doc = Doc::new(text);
+        let mut doc = Doc::new(text);
+        // the text starts after the front matter and the blank lines after it
+        if let Some(m) = Meta::parse(&doc.lines) {
+            let blank = doc.lines[m.end..].iter().take_while(|l| l.trim().is_empty()).count();
+            doc.cursor = doc.clamp(Pos::new(m.end + blank, 0));
+        }
         let an = analyze(&doc.lines);
         // coloured on the first refresh
         App {
@@ -365,57 +371,75 @@ impl App {
     /// service's own icon in the data folder's icons/ (extras.rs), else
     /// the plugin's generic one
     fn load_logo(&mut self) {
-        let name = self.name();
-        let d = self.dests.get(name.split(' ').next().unwrap_or(""));
-        let (Some(icon), Some(id)) = (d.and_then(|d| d["icon"].as_str()), d.and_then(|d| d["image_id"].as_u64())) else {
+        let (_, d) = self.dest();
+        let (Some(icon), Some(id)) = (d["icon"].as_str(), d["image_id"].as_u64()) else {
             return;
         };
-        let own = fs::read(crate::mascot::data_dir().join("icons").join(icon)).ok();
-        if let Some(png) = own.or_else(|| crate::assets::logo(icon).map(<[u8]>::to_vec)) {
+        let icon = icon.to_string();
+        let own = fs::read(crate::mascot::data_dir().join("icons").join(&icon)).ok();
+        if let Some(png) = own.or_else(|| crate::assets::logo(&icon).map(<[u8]>::to_vec)) {
             if crate::mascot::send_image(&mut io::stdout(), &png, id as u32, 2, 1).is_ok() {
                 self.logo = Some(id as u32);
             }
         }
     }
 
+    /// The draft's destination, as its front matter names it (plain
+    /// Markdown without one), and what destinations.json says of it
+    fn dest(&self) -> (String, &serde_json::Value) {
+        let key = Meta::parse(&self.doc.lines).and_then(|m| m.destination().map(str::to_string)).unwrap_or_else(|| "markdown".into());
+        let d = self.dests.get(&key).unwrap_or(&serde_json::Value::Null);
+        (key, d)
+    }
+
+    /// The destination's logo's image id, while it's the one sent
+    fn logo_shown(&self) -> Option<u32> {
+        let id = self.dest().1["image_id"].as_u64().map(|v| v as u32);
+        self.logo.filter(|l| Some(*l) == id)
+    }
+
     /// The destination's colour (destinations.json)
     fn dest_color(&self) -> Color {
-        let name = self.name();
-        let dest = name.split(' ').next().unwrap_or("");
-        self.dests
-            .get(dest)
-            .and_then(|d| d.get("color"))
+        self.dest()
+            .1
+            .get("color")
             .and_then(|v| v.as_str())
             .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
             .map(|v| Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
             .unwrap_or(Color::Rgb(0xe5, 0xc0, 0x7b))
     }
 
-    /// The header: the destination's label in its colour, then the target and
-    /// the gist the file name gives ("slack #general (release notes)")
+    /// The header: the destination's label in its colour, then the front
+    /// matter's fields the destination names for it ("SLACK · #general ·
+    /// release notes"), or else the file's name
     fn header(&self) -> (Vec<Span<'static>>, String) {
-        let name = self.name();
-        let (dest, rest) = name.split_once(' ').unwrap_or((&name, ""));
-        let target = rest.split('(').next().unwrap_or("").trim().to_string();
-        let gist = rest.split_once('(').map(|(_, g)| g.trim_end_matches(')').to_string()).unwrap_or_default();
-        let d = self.dests.get(dest);
-        let label = d.and_then(|d| d.get("label")).and_then(|v| v.as_str()).map(str::to_string)
-            .unwrap_or_else(|| dest.to_uppercase());
+        let (dest, d) = self.dest();
+        let label = d.get("label").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| dest.to_uppercase());
+        let meta = Meta::parse(&self.doc.lines).unwrap_or_default();
+        let mut parts: Vec<String> = d["header"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|k| meta.get(k.as_str()?).map(str::to_string))
+            .collect();
+        if parts.is_empty() {
+            parts.push(self.name());
+        }
         let color = self.dest_color();
         let dim = Style::default().fg(DIM);
         let text = Style::default().fg(Color::Rgb(0xe0, 0xe2, 0xea));
-        let mut spans = match self.logo {
+        let mut spans = match self.logo_shown() {
             Some(id) => vec![
                 Span::styled(crate::mascot::cells(2, 0), Style::default().fg(Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8))),
                 Span::styled(format!(" {label}"), Style::default().fg(color).add_modifier(Modifier::BOLD)),
             ],
             None => vec![Span::styled(format!("✎ {label}"), Style::default().fg(color).add_modifier(Modifier::BOLD))],
         };
-        for part in [target, gist].into_iter().filter(|p| !p.is_empty()) {
+        for part in parts {
             spans.push(Span::styled(" · ", dim));
             spans.push(Span::styled(part, text));
         }
-        let markdown = d.and_then(|d| d.get("markdown")).and_then(|v| v.as_bool()).unwrap_or(true);
+        let markdown = d.get("markdown").and_then(|v| v.as_bool()).unwrap_or(true);
         let format = if self.raw_mode { "text" } else if dest == "slack" { "mrkdwn" } else if markdown { "markdown" } else { "text" };
         (spans, format.to_string())
     }
@@ -712,13 +736,11 @@ impl App {
     /// How the draft's destination writes: Slack's mrkdwn, plain text for an
     /// email, a commit message or a text draft, Markdown otherwise
     fn dialect(&self) -> Dialect {
-        let name = self.name();
-        let dest = name.split(' ').next().unwrap_or("");
-        match dest {
+        let (dest, d) = self.dest();
+        match dest.as_str() {
             "slack" => Dialect::Mrkdwn,
-            "email" => Dialect::Email,
             "commit" => Dialect::Commit,
-            _ => match self.dests.get(dest).and_then(|d| d.get("markdown")).and_then(|v| v.as_bool()) {
+            _ => match d.get("markdown").and_then(|v| v.as_bool()) {
                 Some(false) => Dialect::Plain,
                 _ => Dialect::Markdown,
             },
@@ -828,7 +850,27 @@ impl App {
         if self.an_version != self.doc.version {
             self.an = analyze_as(&self.doc.lines, self.dialect());
             self.highlighter.apply(&mut self.an, &self.doc.lines);
+            self.check_meta();
             self.an_version = self.doc.version;
+            if self.running && self.logo_shown().is_none() {
+                self.load_logo();
+            }
+        }
+    }
+
+    /// The front matter against its destination: the fields it still needs,
+    /// and values it doesn't allow marked
+    fn check_meta(&mut self) {
+        let Some(m) = Meta::parse(&self.doc.lines) else { return };
+        let (_, d) = self.dest();
+        let mut missing = if m.destination().is_none() { vec!["destination".to_string()] } else { Vec::new() };
+        missing.extend(m.missing(d));
+        let invalid = m.invalid(d);
+        self.an.missing = missing;
+        for l in invalid {
+            if let Kind::MetaField { value, .. } = self.an.lines[l].kind {
+                self.an.lines[l].styles.push((value..self.doc.lines[l].len(), Flags { over: true, ..Flags::default() }));
+            }
         }
     }
 
@@ -1177,7 +1219,7 @@ impl App {
         // goes, then the hint gets shorter
         let fy = area.y + area.height - 1;
         let width = area.width as usize;
-        let chars = self.doc.lines.iter().map(|l| l.chars().count() + 1).sum::<usize>().saturating_sub(1);
+        let chars = meta::body(&self.doc.text()).trim_end_matches('\n').chars().count();
         let hint = [" Ctrl+Shift+? Show keybinds ", " Ctrl+Shift+? keybinds "]
             .into_iter()
             .find(|h| width >= h.chars().count() + 4);
@@ -2315,27 +2357,47 @@ mod tests {
     }
 
     #[test]
-    fn the_header_names_the_destination_target_and_gist() {
-        let mut h = Harness::new("x", 70, 6);
-        h.app.path = PathBuf::from("/tmp/slack #general (release notes).md");
+    fn the_header_names_the_destination_and_its_fields_from_the_front_matter() {
+        let mut h = Harness::new("---\ndestination: slack\nchannel: #general\ntopic: release notes\n---\nx", 70, 6);
         let top = h.frame()[0].clone();
         assert!(top.contains("✎ SLACK · #general · release notes"), "{top}");
         assert!(top.trim_end().ends_with("mrkdwn"), "{top}");
-        h.app.path = PathBuf::from("/tmp/linear-doc (gateway).md");
+        h.app.doc.replace_text("---\ndestination: linear-doc\ntitle: gateway\n---\n");
         let top = h.frame()[0].clone();
         assert!(top.contains("✎ LINEAR DOC · gateway") && top.trim_end().ends_with("markdown"), "{top}");
+        h.app.doc.replace_text("no front matter");
+        h.app.path = PathBuf::from("/tmp/notes.md");
+        let top = h.frame()[0].clone();
+        assert!(top.contains("✎ MARKDOWN · notes") && top.trim_end().ends_with("markdown"), "{top}");
+    }
+
+    #[test]
+    fn the_front_matter_shows_as_a_card_naming_what_the_destination_still_needs() {
+        let mut h = Harness::new("---\ndestination: linear-issue\ntitle: Gateway retries\npriority: soon\n---\nBody", 60, 10);
+        let screen = h.frame();
+        assert!(screen[2].starts_with(" ╭───"), "{}", screen[2]);
+        assert!(screen[3].starts_with(" │ destination  linear-issue"), "{}", screen[3]);
+        assert!(screen[4].starts_with(" │ title        Gateway retries"), "{}", screen[4]);
+        assert!(screen[6].starts_with(" ╰─ missing: team ─"), "{}", screen[6]);
+        let x = screen[5].find("soon").unwrap() as u16;
+        assert_eq!(h.term.backend().buffer()[(x, 5)].fg, Color::Rgb(0xff, 0x5f, 0x5f), "a priority Linear doesn't have");
+        assert!(screen[9].contains(" 4 chars "), "the count leaves the front matter out: {}", screen[9]);
+        assert_eq!(h.app.doc.cursor, Pos::new(5, 0), "it opens with the cursor on the text");
+        h.app.doc.cursor = Pos::new(2, 0);
+        assert!(h.frame()[4].starts_with(" title: Gateway retries"), "the cursor's line as typed");
     }
 
     #[test]
     fn a_draft_is_read_the_way_its_destination_writes() {
         let dir = std::env::temp_dir().join(format!("draft-editor-dialect-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        for (name, raw_stars) in [("slack #x (t).md", false), ("email @a (t).md", true), ("linear-doc (t).md", false), ("markdown (t).md", false)] {
-            let path = dir.join(name);
-            fs::write(&path, "x\n*a* **b**").unwrap();
-            let mut app = App::new(path.clone(), "x\n*a* **b**");
+        for (dest, raw_stars) in [("slack", false), ("email", true), ("linear-doc", false), ("markdown", false)] {
+            let path = dir.join(format!("{dest}.md"));
+            let text = format!("---\ndestination: {dest}\n---\nx\n*a* **b**");
+            fs::write(&path, &text).unwrap();
+            let mut app = App::new(path.clone(), &text);
             app.refresh();
-            assert_eq!(!app.an.lines[1].is_hidden(0), raw_stars, "{name}");
+            assert_eq!(!app.an.lines[4].is_hidden(0), raw_stars, "{dest}");
         }
         let _ = fs::remove_dir_all(dir);
     }

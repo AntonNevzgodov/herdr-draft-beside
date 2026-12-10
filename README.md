@@ -4,7 +4,7 @@ Co-write a draft live with [Claude Code](https://code.claude.com) or [Codex](htt
 
 The editor finds out from herdr which agent it's beside and takes on its name, colours and mascot: Claude's orange box and ✻, or Codex's blue one and •. If another agent takes over the pane, the editor follows.
 
-A draft is a chat message, a Linear comment or doc, an email, a GitHub comment, PR description or issue, a commit message, a prompt for another agent, a Notion page, plain Markdown with no destination, or any other text. The destination sets the formatting and what "finish" means: a saved Slack draft; a Linear comment or document, a GitHub post, a commit, a prompt sent to another herdr agent or a Notion page (each only after you confirm); or the email body or the text on your clipboard. Nothing is sent without you.
+A draft is a chat message, a Linear comment, issue or doc, an email, a GitHub comment, PR description or issue, a commit message, a prompt for another agent, a Notion page, plain Markdown with no destination, or any other text. Its front matter names the destination and its details (a Slack channel, an email's recipients and subject, a Linear issue's team and priority), shown as a card at the top of the draft that you edit like any other line. The destination sets the formatting and what "finish" means: a saved Slack draft; a Linear comment, issue or document, a GitHub post, a commit, a prompt sent to another herdr agent or a Notion page (each only after you confirm); or the email body or the text on your clipboard. Nothing is sent without you.
 
 ## Quick install
 
