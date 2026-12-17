@@ -7,6 +7,68 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Size};
 use unicode_width::UnicodeWidthStr;
 
+/// An RGB colour
+pub type Rgb = (u8, u8, u8);
+
+/// The terminal's default text and background colours, asked for with OSC 10
+/// and 11 and read back before anything else reads the terminal. A DA1
+/// query after them ends the wait at once on a terminal that doesn't answer
+/// colour queries; the deadline covers one that answers neither.
+pub fn query_colors(deadline: std::time::Duration) -> (Option<Rgb>, Option<Rgb>) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let mut out = std::io::stdout();
+    if out.write_all(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c").and_then(|()| out.flush()).is_err() {
+        return (None, None);
+    }
+    let stdin = std::io::stdin();
+    let fd = stdin.as_raw_fd();
+    let end = std::time::Instant::now() + deadline;
+    let mut reply = Vec::new();
+    // the DA1 answer, ESC [ ? … c, comes last
+    while !da1_answered(&reply) {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd for the length given
+        if unsafe { libc::poll(&mut pfd, 1, left.as_millis().max(1) as libc::c_int) } <= 0 {
+            break;
+        }
+        let mut chunk = [0u8; 256];
+        // SAFETY: reads at most the buffer's length into it; unbuffered, so
+        // nothing past the answers is kept from the editor's input
+        let n = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+        if n <= 0 {
+            break;
+        }
+        reply.extend_from_slice(&chunk[..n as usize]);
+    }
+    parse_colors(&String::from_utf8_lossy(&reply))
+}
+
+fn da1_answered(reply: &[u8]) -> bool {
+    let s = String::from_utf8_lossy(reply);
+    s.find("\x1b[?").is_some_and(|i| s[i..].contains('c'))
+}
+
+/// The text and background colours in a terminal's answers to OSC 10 and 11:
+/// `ESC ] 1x ; rgb:RRRR/GGGG/BBBB`, each channel 1 to 4 hex digits
+pub fn parse_colors(reply: &str) -> (Option<Rgb>, Option<Rgb>) {
+    let find = |which: &str| -> Option<Rgb> {
+        let at = reply.find(&format!("\x1b]{which};rgb:"))? + 9;
+        let rest = &reply[at..];
+        let end = rest.find(|c: char| !(c.is_ascii_hexdigit() || c == '/')).unwrap_or(rest.len());
+        let ch: Vec<u8> = rest[..end]
+            .split('/')
+            .map(|h| u32::from_str_radix(h, 16).ok().filter(|_| (1..=4).contains(&h.len())).map(|v| (v * 255 / ((1 << (4 * h.len())) - 1)) as u8))
+            .collect::<Option<_>>()?;
+        (ch.len() == 3).then(|| (ch[0], ch[1], ch[2]))
+    };
+    (find("10"), find("11"))
+}
+
 pub struct NoClear<B: Backend> {
     inner: B,
     cleared: bool,
@@ -116,5 +178,14 @@ mod tests {
         let shown = term.backend().inner.buffer().clone();
         assert_eq!(shown[(0, 0)].symbol(), " ", "the old text is overwritten by the new frame's blanks");
         assert_eq!(shown[(0, 1)].symbol(), "n");
+    }
+
+    #[test]
+    fn the_terminals_colours_are_read_from_its_answers() {
+        let reply = "\x1b]10;rgb:c8c8/cccc/d4d4\x1b\\\x1b]11;rgb:28/2c/34\x07\x1b[?62;22c";
+        assert_eq!(parse_colors(reply), (Some((0xc8, 0xcc, 0xd4)), Some((0x28, 0x2c, 0x34))));
+        assert_eq!(parse_colors("\x1b]11;rgb:f/0/8\x1b\\"), (None, Some((0xff, 0, 0x88))));
+        assert_eq!(parse_colors("\x1b[?62c"), (None, None));
+        assert!(da1_answered(b"\x1b]11;rgb:0/0/0\x07\x1b[?62;22c") && !da1_answered(b"\x1b]11;rgb:0/0/0\x07"));
     }
 }

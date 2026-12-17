@@ -22,8 +22,11 @@ setup() {
   asset="$T/releases/$tag/draft-editor-$target.tar.gz"
   tar -czf "$asset" -C "$T/build" draft-editor
   (shasum -a 256 "$asset" 2>/dev/null || sha256sum "$asset") | awk '{print $1 "  draft-editor-'"$target"'.tar.gz"}' >"$asset.sha256"
-  sleep 1
-  touch "$T/set-up"
+  # the plugin's files dated before the set-up mark, and the mark in the
+  # past, so whatever is written after it is newer, however coarse the
+  # file system's clock
+  find "$T/plugin" -exec touch -t 200001010000 {} +
+  touch -t 200001010001 "$T/set-up"
 }
 
 install() {
@@ -36,6 +39,7 @@ test_the_release_of_the_plugins_version_is_installed_in_the_data_folder() {
   setup
   eq "$installed" "$(install)" "printed path"
   eq "editor v1.2.3" "$("$installed")" "installed editor"
+  eq draft-editor "$(ls -A "$(dirname "$installed")")" "files left in its folder"
   eq "" "$(cd "$T/plugin" && find . -newer "$T/set-up")" "files written into the plugin"
 }
 

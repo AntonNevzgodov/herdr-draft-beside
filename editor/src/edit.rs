@@ -3,14 +3,13 @@
 // wrapped to its box.
 use crate::app::SELECTION;
 use crate::boxes::{wrap, wrap_line};
+use crate::clipboard::{copy, paste};
 use crate::doc::{Doc, Pos};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use std::io::Write;
 use std::ops::Range;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -47,10 +46,16 @@ pub enum Edit {
 }
 
 impl Edit {
-    /// What a key does to text, if it moves in or edits it. Cmd arrives as
-    /// Super; Ghostty on macOS sends Option+←/→ as Alt+B/F, and Cmd+←/→ and
-    /// Cmd+Backspace as Ctrl+A/E/U.
+    /// What a key does to text, if it moves in or edits it
     pub fn of(k: &KeyEvent) -> Option<Edit> {
+        Edit::on(k, cfg!(target_os = "macos"))
+    }
+
+    /// The same on macOS or elsewhere. On macOS Cmd arrives as Super;
+    /// Ghostty sends Option+←/→ as Alt+B/F, and Cmd+←/→ and Cmd+Backspace as
+    /// Ctrl+A/E/U. Elsewhere there's no Cmd and Ctrl stands in for it, so
+    /// Ctrl+A selects all; terminals send Ctrl+Backspace as Ctrl+H.
+    fn on(k: &KeyEvent, mac: bool) -> Option<Edit> {
         use Edit::*;
         use Motion::*;
         let m = k.modifiers;
@@ -73,9 +78,10 @@ impl Edit {
             KeyCode::End => Move(if cmd { End } else { LineEnd }, shift),
             KeyCode::Char('b' | 'B') if alt => Move(WordLeft, shift || k.code == KeyCode::Char('B')),
             KeyCode::Char('f' | 'F') if alt => Move(WordRight, shift || k.code == KeyCode::Char('F')),
-            KeyCode::Char('a') if ctrl => Move(LineStart, shift),
+            KeyCode::Char('a') if ctrl && mac => Move(LineStart, shift),
             KeyCode::Char('e') if ctrl => Move(LineEnd, shift),
-            KeyCode::Char('a') if sup => SelectAll,
+            KeyCode::Char('a') if cmd => SelectAll,
+            KeyCode::Char('h') if ctrl && !mac => DeleteWord,
             KeyCode::Char('z' | 'Z') if cmd && shift => Redo,
             KeyCode::Char('z') if cmd => Undo,
             KeyCode::Char('y') if ctrl => Redo,
@@ -148,20 +154,6 @@ fn target(doc: &Doc, m: Motion, select: bool) -> Option<Pos> {
         (End, _) => Pos::new(last, doc.lines[last].len()),
         (Up | Down, _) => return None,
     })
-}
-
-pub fn copy(text: &str) {
-    if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
-        if let Some(stdin) = child.stdin.as_mut() {
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        let _ = child.wait();
-    }
-}
-
-pub fn paste() -> Option<String> {
-    let out = Command::new("pbpaste").output().ok()?;
-    String::from_utf8(out.stdout).ok()
 }
 
 const PROMPT: &str = "› ";
@@ -388,6 +380,32 @@ mod tests {
         press(&mut f, KeyCode::End, KeyModifiers::NONE);
         press(&mut f, KeyCode::Backspace, KeyModifiers::SUPER);
         assert_eq!(f.text(), "");
+    }
+
+    #[test]
+    fn ctrl_a_goes_to_the_line_start_on_macos_and_selects_all_elsewhere() {
+        let key = |c, m| KeyEvent::new(KeyCode::Char(c), m);
+        assert_eq!(Edit::on(&key('a', KeyModifiers::CONTROL), true), Some(Edit::Move(Motion::LineStart, false)));
+        assert_eq!(Edit::on(&key('a', KeyModifiers::SUPER), true), Some(Edit::SelectAll));
+        assert_eq!(Edit::on(&key('a', KeyModifiers::CONTROL), false), Some(Edit::SelectAll));
+        assert_eq!(Edit::on(&key('h', KeyModifiers::CONTROL), false), Some(Edit::DeleteWord), "Ctrl+Backspace");
+        assert_eq!(Edit::on(&key('h', KeyModifiers::CONTROL), true), None);
+        for mac in [true, false] {
+            assert_eq!(Edit::on(&key('c', KeyModifiers::CONTROL), mac), Some(Edit::Copy));
+            assert_eq!(Edit::on(&key('e', KeyModifiers::CONTROL), mac), Some(Edit::Move(Motion::LineEnd, false)));
+            assert_eq!(Edit::on(&KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), mac), Some(Edit::Move(Motion::LineStart, false)));
+        }
+    }
+
+    #[test]
+    fn a_cut_pastes_back_with_no_system_clipboard() {
+        let mut f = Field::new("one two", false);
+        press(&mut f, KeyCode::Left, KeyModifiers::ALT | KeyModifiers::SHIFT);
+        press(&mut f, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert_eq!(f.text(), "one ");
+        press(&mut f, KeyCode::Home, KeyModifiers::NONE);
+        press(&mut f, KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(f.text(), "twoone ");
     }
 
     #[test]

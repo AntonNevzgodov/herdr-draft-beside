@@ -1,5 +1,6 @@
 // Just enough image handling for the extras: reading PNG, GIF (still or
-// animated, composited the way it's shown) and ICO, the edits a mascot's
+// animated, composited the way it's shown), ICO and JPEG (Google's site
+// icon service gives some sites' icons as JPEG), the edits a mascot's
 // sprite sheets are built with (crop, pad, scale, recolour, compare, stack),
 // and writing RGBA PNG.
 use image::codecs::gif::GifDecoder;

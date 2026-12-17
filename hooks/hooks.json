@@ -7,18 +7,10 @@
         ]
       }
     ],
-    "PostToolUse": [
-      {
-        "matcher": "Write|Edit|Bash",
-        "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/draft-reply.sh\" tool", "statusMessage": "draft-beside: check for the editor's reply file" }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/draft-reply.sh\" stop", "statusMessage": "draft-beside: ask for any missing editor reply" }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/draft-reply.sh\" stop", "statusMessage": "draft-beside: show the reply in the draft's editor" }
         ]
       }
     ]

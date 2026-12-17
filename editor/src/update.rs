@@ -1,12 +1,15 @@
 // Keeping the editor in step with the plugin: the plugin's version (its
 // .claude-plugin/plugin.json, two folders up from the skill's) names the
 // editor release it goes with. When this editor is another version, it
-// offers to download that release into the data folder, where
-// scripts/install.sh keeps it (bin/<version>/draft-editor), and to reopen the
-// draft in it.
+// offers to install that release in the data folder (bin/<version>/
+// draft-editor) and to reopen the draft in it. The skill's scripts/install.sh
+// does the installing, as it does for a draft's first editor; the editor
+// follows its download for the progress bar.
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,6 +41,11 @@ pub fn plugin_version(skill: &Path) -> Option<String> {
     v["version"].as_str().map(str::to_string)
 }
 
+/// The plugin's manifest, which names its version
+pub fn manifest(skill: &Path) -> PathBuf {
+    plugin_root(skill).join(".claude-plugin/plugin.json")
+}
+
 /// A build of the plugin's checkout, which the plugin runs instead of a
 /// release; such an editor is brought up to date by building it again
 pub fn local_build(skill: &Path) -> Option<PathBuf> {
@@ -50,20 +58,9 @@ pub fn wanted(skill: &Path) -> Option<String> {
     plugin_version(skill).filter(|v| v != VERSION)
 }
 
-/// The release build for this system, as Rust names it
-fn target() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
-        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
-        ("linux", "x86_64") => Some("x86_64-unknown-linux-musl"),
-        ("linux", "aarch64") => Some("aarch64-unknown-linux-musl"),
-        _ => None,
-    }
-}
-
-/// Where a version is installed
-pub fn installed(version: &str) -> PathBuf {
-    crate::mascot::data_dir().join("bin").join(version).join("draft-editor")
+/// Where a version is installed in the data folder
+pub fn installed(data: &Path, version: &str) -> PathBuf {
+    data.join("bin").join(version).join("draft-editor")
 }
 
 /// How far a download is: bytes in, and of how many when known
@@ -73,79 +70,73 @@ pub struct Progress {
     pub total: Option<u64>,
 }
 
-fn releases() -> String {
-    // DRAFT_RELEASES stands in for the releases' download address (tests)
-    std::env::var("DRAFT_RELEASES")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://github.com/AntonNevzgodov/herdr-draft-beside/releases/download".into())
+/// The skill's scripts/install.sh, which installs the plugin's version in
+/// the data folder and prints the installed editor
+pub fn install_command(skill: &Path) -> Command {
+    Command::new(skill.join("scripts/install.sh"))
 }
 
-fn curl(args: &[&str]) -> Option<String> {
-    let out = Command::new("curl").args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+/// A fresh folder for one download's files, of this process alone
+fn work_dir() -> std::io::Result<PathBuf> {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("draft-editor-download-{}-{n}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
-fn sha256(file: &Path) -> Option<String> {
-    let f = file.to_string_lossy();
-    let out = Command::new("shasum")
-        .args(["-a", "256", &f])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .or_else(|| Command::new("sha256sum").arg(&*f).output().ok().filter(|o| o.status.success()))?;
-    String::from_utf8_lossy(&out.stdout).split_whitespace().next().map(str::to_string)
-}
-
-/// Downloads the version's release build, checks it against its checksum
-/// and installs it, telling `progress` how far it is; the installed editor
-pub fn download(version: &str, progress: Arc<Mutex<Progress>>) -> Result<PathBuf, String> {
-    let target = target().ok_or_else(|| format!("there's no release build for {} {}", std::env::consts::OS, std::env::consts::ARCH))?;
-    let url = format!("{}/v{version}/draft-editor-{target}.tar.gz", releases());
-    let bin = installed(version);
-    let dir = bin.parent().unwrap().to_path_buf();
-    let tmp = dir.join(".download");
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
+/// Runs `install` (install_command), telling `progress` how far its
+/// download is and calling `wake` whenever that moves on; the installed
+/// editor, or install.sh's own word on what went wrong
+pub fn download(mut install: Command, progress: Arc<Mutex<Progress>>, wake: &dyn Fn()) -> Result<PathBuf, String> {
+    let work = work_dir().map_err(|e| format!("can't make a folder for the download: {e}"))?;
+    let archive = work.join("editor.tar.gz");
     let result = (|| {
-        // the size from the response's headers, the last one after redirects
-        let total = curl(&["-fsSIL", "--max-time", "20", &url]).and_then(|h| {
-            h.lines().filter_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string())).last()?.parse().ok()
-        });
-        progress.lock().unwrap().total = total;
-        let part = tmp.join("editor.tar.gz");
-        let mut child = Command::new("curl")
-            .args(["-fsSL", "--max-time", "300", &url, "-o"])
-            .arg(&part)
+        let mut child = install
+            .env("DRAFT_DOWNLOAD", &archive)
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("can't run curl: {e}"))?;
+            .map_err(|e| format!("can't run install.sh: {e}"))?;
+        let size = archive.with_extension("gz.size");
+        let mut shown = Progress::default();
         let status = loop {
-            progress.lock().unwrap().done = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-            if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            let finished = child.try_wait().map_err(|e| e.to_string())?;
+            let now = Progress {
+                done: fs::metadata(&archive).map(|m| m.len()).unwrap_or(0),
+                total: fs::read_to_string(&size).ok().and_then(|s| s.trim().parse().ok()),
+            };
+            if now != shown {
+                shown = now;
+                *progress.lock().unwrap() = now;
+                wake();
+            }
+            if let Some(s) = finished {
                 break s;
             }
             std::thread::sleep(Duration::from_millis(50));
         };
-        progress.lock().unwrap().done = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        if !status.success() {
-            return Err(format!("no release build of version {version} was found"));
+        // what it prints is a line or two, well within the pipes' buffers
+        let (mut out, mut err) = (String::new(), String::new());
+        if let Some(mut o) = child.stdout.take() {
+            let _ = o.read_to_string(&mut out);
         }
-        let want = curl(&["-fsSL", "--max-time", "30", &format!("{url}.sha256")])
-            .and_then(|s| s.split_whitespace().next().map(str::to_string))
-            .ok_or_else(|| "couldn't download its checksum".to_string())?;
-        if sha256(&part).as_deref() != Some(want.as_str()) {
-            return Err("the download doesn't match its checksum".into());
+        if let Some(mut e) = child.stderr.take() {
+            let _ = e.read_to_string(&mut err);
         }
-        let ok = Command::new("tar").arg("-xzf").arg(&part).arg("-C").arg(&tmp).arg("draft-editor").status().is_ok_and(|s| s.success());
-        if !ok {
-            return Err("couldn't unpack the download".into());
+        let last = |s: &str| s.lines().map(str::trim).rev().find(|l| !l.is_empty()).unwrap_or("").to_string();
+        let (out, err) = (last(&out), last(&err));
+        if status.success() && !out.is_empty() {
+            Ok(PathBuf::from(out))
+        } else if err.is_empty() {
+            Err(format!("install.sh failed ({status})"))
+        } else {
+            Err(err)
         }
-        fs::rename(tmp.join("draft-editor"), &bin).map_err(|e| format!("can't install it: {e}"))?;
-        Ok(bin.clone())
     })();
-    let _ = fs::remove_dir_all(&tmp);
+    let _ = fs::remove_dir_all(&work);
     result
 }
 
@@ -186,6 +177,96 @@ mod tests {
         fs::create_dir_all(root.join("editor/target/release")).unwrap();
         fs::write(root.join("editor/target/release/draft-editor"), "").unwrap();
         assert!(local_build(&skill).is_some(), "a checkout's own build");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A copy of the plugin at version 1.2.3 with the skill's install.sh,
+    /// and a release of it in its releases/ whose editor prints "editor
+    /// v1.2.3"; the plugin and the release's archive
+    fn release(name: &str) -> (PathBuf, PathBuf) {
+        let root = plugin(name, "1.2.3");
+        // install.sh reads the version from its own line, as the manifest has it
+        fs::write(root.join(".claude-plugin/plugin.json"), "{\n  \"name\": \"draft-beside\",\n  \"version\": \"1.2.3\"\n}\n").unwrap();
+        let scripts = root.join("skills/draft-beside/scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        fs::copy(repo.join("skills/draft-beside/scripts/install.sh"), scripts.join("install.sh")).unwrap();
+        let build = root.join("build");
+        fs::create_dir_all(&build).unwrap();
+        fs::write(build.join("draft-editor"), "#!/bin/sh\necho editor v1.2.3\n").unwrap();
+        let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("macos", "aarch64") => "aarch64-apple-darwin",
+            ("macos", _) => "x86_64-apple-darwin",
+            (_, "x86_64") => "x86_64-unknown-linux-musl",
+            _ => "aarch64-unknown-linux-musl",
+        };
+        let dir = root.join("releases/v1.2.3");
+        fs::create_dir_all(&dir).unwrap();
+        let asset = dir.join(format!("draft-editor-{target}.tar.gz"));
+        assert!(Command::new("tar").arg("-czf").arg(&asset).arg("-C").arg(&build).arg("draft-editor").status().unwrap().success());
+        let sum = Command::new("sh").arg("-c").arg("shasum -a 256 \"$0\" 2>/dev/null || sha256sum \"$0\"").arg(&asset).output().unwrap();
+        let sum = String::from_utf8_lossy(&sum.stdout).split_whitespace().next().unwrap().to_string();
+        fs::write(dir.join(format!("draft-editor-{target}.tar.gz.sha256")), format!("{sum}  draft-editor-{target}.tar.gz\n")).unwrap();
+        (root, asset)
+    }
+
+    /// install.sh run as the editor runs it, with the plugin's data folder
+    /// and releases
+    fn install(root: &Path) -> Command {
+        let mut c = install_command(&root.join("skills/draft-beside"));
+        c.env("XDG_DATA_HOME", root.join("data")).env("DRAFT_RELEASES", format!("file://{}", root.join("releases").display()));
+        c
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect()
+    }
+
+    #[test]
+    fn a_download_installs_the_plugins_release_and_shows_how_far_it_is() {
+        let (root, asset) = release("download");
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let wakes = AtomicUsize::new(0);
+        let got = download(install(&root), progress.clone(), &|| {
+            wakes.fetch_add(1, Ordering::SeqCst);
+        });
+        let bin = installed(&root.join("data/draft-beside"), "1.2.3");
+        assert_eq!(got, Ok(bin.clone()));
+        assert_eq!(String::from_utf8_lossy(&Command::new(&bin).output().unwrap().stdout), "editor v1.2.3\n");
+        let size = fs::metadata(&asset).unwrap().len();
+        assert_eq!(*progress.lock().unwrap(), Progress { done: size, total: Some(size) });
+        assert!(wakes.load(Ordering::SeqCst) > 0, "the loop is woken");
+        assert_eq!(names(bin.parent().unwrap()), vec!["draft-editor"], "nothing else left behind");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_download_not_matching_its_checksum_or_missing_is_refused() {
+        let (root, asset) = release("refused");
+        let sum = PathBuf::from(format!("{}.sha256", asset.display()));
+        fs::write(&sum, format!("{:064}  x\n", 0)).unwrap();
+        let bin = installed(&root.join("data/draft-beside"), "1.2.3");
+        let err = download(install(&root), Arc::default(), &|| {}).unwrap_err();
+        assert_eq!(err, "the download doesn't match its checksum; not installed");
+        assert!(!bin.exists(), "not installed");
+        assert_eq!(names(bin.parent().unwrap()), Vec::<String>::new(), "nothing left behind");
+        fs::remove_dir_all(root.join("releases")).unwrap();
+        let err = download(install(&root), Arc::default(), &|| {}).unwrap_err();
+        assert!(err.starts_with("couldn't download file://"), "{err}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn two_drafts_updating_at_once_both_get_the_editor() {
+        let (root, _) = release("together");
+        let results: Vec<_> = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..2).map(|_| s.spawn(|| download(install(&root), Arc::default(), &|| {}))).collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        let bin = installed(&root.join("data/draft-beside"), "1.2.3");
+        assert_eq!(results, vec![Ok(bin.clone()), Ok(bin.clone())]);
+        assert_eq!(String::from_utf8_lossy(&Command::new(&bin).output().unwrap().stdout), "editor v1.2.3\n");
+        assert_eq!(names(bin.parent().unwrap()), vec!["draft-editor"]);
         let _ = fs::remove_dir_all(root);
     }
 

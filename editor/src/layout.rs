@@ -280,12 +280,16 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
                 let note = format!("missing: {} ", ctx.an.missing.join(", "));
                 atoms.extend(note.graphemes(true).map(|g| Atom::deco(g, Style::default().fg(WRONG))));
             }
-            while wsum(&atoms) < width {
+            while wsum(&atoms) > width - 1 {
+                atoms.pop();
+            }
+            while wsum(&atoms) < width - 1 {
                 atoms.push(Atom::deco("─", edge));
             }
-            atoms.truncate(width);
+            atoms.push(Atom::deco(if *open { "╮" } else { "╯" }, edge));
             vec![Row { atoms, start: 0, end: len, fill: None, hbar: None }]
         }
+        // a field's rows, wrapped ones too, end in the card's right edge
         Kind::MetaField { value, label } => {
             let edge = Atom::deco("│ ", Style::default().fg(RULE));
             let mut lead = vec![edge.clone()];
@@ -296,7 +300,13 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
             }
             let hanging = vec![edge, Atom::deco(&" ".repeat((wsum(&lead) - 2).min(width / 2)), Style::default())];
             let atoms = inline(text, *value..len, info, false, Style::default(), ctx);
-            wrap(lead, &hanging, atoms, width, len)
+            let mut rows = wrap(lead, &hanging, atoms, width - 2, len);
+            for row in &mut rows {
+                let pad = (width - 1).saturating_sub(wsum(&row.atoms));
+                row.atoms.push(Atom::deco(&" ".repeat(pad), Style::default()));
+                row.atoms.push(Atom::deco("│", Style::default().fg(RULE)));
+            }
+            rows
         }
         // a code block wider than the window: its closing fence is its
         // horizontal scroll bar, the part in view white
@@ -421,11 +431,13 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
 
 const THUMB: Color = Color::Rgb(0xe0, 0xe2, 0xea);
 
-/// A code block's widest line, in cells
+/// A code block's widest line, in cells; none past the draft's end
 pub fn block_width(ctx: &Ctx, block: usize) -> usize {
-    ctx.an.lines[block..]
+    ctx.an.lines
+        .get(block..)
+        .unwrap_or_default()
         .iter()
-        .zip(&ctx.lines[block..])
+        .zip(ctx.lines.get(block..).unwrap_or_default())
         .take_while(|(info, _)| info.block == Some(block))
         .filter(|(info, _)| info.kind == Kind::Code)
         .map(|(_, line)| line.replace('\t', "    ").width())
@@ -671,6 +683,33 @@ mod tests {
 
     fn text(row: &Row) -> String {
         row.atoms.iter().map(|a| a.sym.as_str()).collect::<String>().trim_end().to_string()
+    }
+
+    #[test]
+    fn the_front_matter_card_is_closed_on_the_right_on_every_row() {
+        let lines = [
+            "---",
+            "destination: slack",
+            "topic: a topic long enough to wrap onto a second row of the card",
+            "---",
+            "Body",
+        ];
+        let width = 30;
+        let lines: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+        let mut an = analyze(&lines);
+        an.missing = vec!["channel".into(), "a field named at length".into()];
+        let ctx = Ctx { lines: &lines, an: &an, width, hscroll: &HashMap::new(), note: NOTE_COLORS, note_marker: &[] };
+        let rows: Vec<Row> = (0..4).flat_map(|i| line_rows(&ctx, i, false)).collect();
+        assert!(rows.len() > 4, "the topic wraps");
+        for r in &rows {
+            assert_eq!(r.width(), width, "{:?}", text(r));
+        }
+        assert!(text(&rows[0]).starts_with('╭') && text(&rows[0]).ends_with('╮'));
+        for r in &rows[1..rows.len() - 1] {
+            assert!(text(r).starts_with('│') && text(r).ends_with('│'), "{:?}", text(r));
+        }
+        let bottom = text(rows.last().unwrap());
+        assert!(bottom.starts_with('╰') && bottom.contains("missing: channel") && bottom.ends_with('╯'), "{bottom}");
     }
 
     #[test]

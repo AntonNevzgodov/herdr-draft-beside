@@ -91,12 +91,123 @@ pub fn body(text: &str) -> String {
     rest[skip..].join("\n")
 }
 
+/// Why the draft can't go out yet, if it can't: a ⟦note⟧ to the agent or a
+/// lone bracket left in it, or front matter its destination
+/// (destinations.json) doesn't accept
+pub fn unfinished(text: &str, dests: &Value) -> Option<String> {
+    let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let mut open: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
+        for c in line.chars() {
+            match (c, open) {
+                ('⟦', Some(o)) => return Some(format!("line {}: a ⟦ without its ⟧", o + 1)),
+                ('⟦', None) => open = Some(i),
+                ('⟧', None) => return Some(format!("line {}: a ⟧ without its ⟦", i + 1)),
+                ('⟧', Some(o)) => return Some(format!("line {}: a ⟦note⟧ to the agent is still there", o + 1)),
+                _ => {}
+            }
+        }
+    }
+    if let Some(o) = open {
+        return Some(format!("line {}: a ⟦ without its ⟧", o + 1));
+    }
+    let m = Meta::parse(&lines)?;
+    let Some(name) = m.destination() else { return Some("the front matter names no destination".into()) };
+    let Some(dest) = dests.get(name).filter(|d| d.is_object()) else { return Some(format!("unknown destination: {name}")) };
+    let missing = m.missing(dest);
+    if !missing.is_empty() {
+        return Some(format!("{name} needs {}", missing.join(", ")));
+    }
+    let line = *m.invalid(dest).first()?;
+    let (key, value, _) = m.fields.iter().find(|(_, _, l)| *l == line)?;
+    let allowed: Vec<&str> = fields(dest)
+        .find(|f| f.get("key").and_then(Value::as_str) == Some(key))
+        .and_then(|f| f.get("values"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    Some(format!("line {}: {key} can't be {value}, only {}", line + 1, allowed.join(", ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn lines(s: &str) -> Vec<String> {
         s.split('\n').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_draft_with_a_note_or_a_bad_field_is_unfinished() {
+        let dests: Value = serde_json::from_str(crate::assets::DESTINATIONS).unwrap();
+        let ok = "---\ndestination: slack\nchannel: #general\n---\n\nHi *all*\n";
+        assert_eq!(unfinished(ok, &dests), None);
+        assert_eq!(unfinished("No front matter", &dests), None);
+        let un = |t: &str| unfinished(t, &dests).unwrap_or_default();
+        assert_eq!(un(&format!("{ok}one ⟦shorter⟧\n")), "line 7: a ⟦note⟧ to the agent is still there");
+        assert_eq!(un(&format!("{ok}one ⟦across\nlines⟧\n")), "line 7: a ⟦note⟧ to the agent is still there");
+        assert_eq!(un(&format!("{ok}one ⟦\n")), "line 7: a ⟦ without its ⟧");
+        assert_eq!(un(&format!("{ok}one ⟧\n")), "line 7: a ⟧ without its ⟦");
+        assert_eq!(un("---\ndestination: slack\nchannel:\n---\nHi"), "slack needs channel");
+        assert_eq!(un("---\ndestination: email\n---\nHi"), "email needs to, subject");
+        assert_eq!(un("---\ntopic: x\n---\nHi"), "the front matter names no destination");
+        assert_eq!(un("---\ndestination: fax\n---\nHi"), "unknown destination: fax");
+        assert_eq!(
+            un("---\ndestination: github\nrepo: a/b\nkind: pr\n---\nHi"),
+            "line 4: kind can't be pr, only comment, description, issue"
+        );
+    }
+
+    /// SKILL.md's destinations table: the destinations, their fields and
+    /// which are required, as in destinations.json
+    #[test]
+    fn the_skills_destinations_table_matches_destinations_json() {
+        let skill = include_str!("../../skills/draft-beside/SKILL.md");
+        let dests: Value = serde_json::from_str(crate::assets::DESTINATIONS).unwrap();
+        let mut table = Vec::new();
+        let rows = skill.lines().skip_while(|l| !l.starts_with("| Destination |")).skip(2).take_while(|l| l.starts_with('|'));
+        for row in rows {
+            let cells: Vec<&str> = row.split(" | ").collect();
+            let name = cells[0].trim_start_matches("| `").split('`').next().unwrap().to_string();
+            // each field is a `key`, then a * when required, then any
+            // explanation in brackets
+            let mut fields = Vec::new();
+            let mut depth = 0;
+            let mut rest = cells[1];
+            while let Some(i) = rest.find(['`', '(', ')']) {
+                match rest.as_bytes()[i] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {
+                        let after = &rest[i + 1..];
+                        let end = after.find('`').unwrap();
+                        if depth == 0 {
+                            fields.push((after[..end].to_string(), after[end + 1..].starts_with('*')));
+                        }
+                        rest = &after[end + 1..];
+                        continue;
+                    }
+                }
+                rest = &rest[i + 1..];
+            }
+            table.push((name, fields));
+        }
+        let mut json: Vec<(String, Vec<(String, bool)>)> = dests
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, v)| v.is_object())
+            .map(|(k, v)| {
+                let f = fields(v)
+                    .map(|f| (f["key"].as_str().unwrap().to_string(), f.get("required").and_then(Value::as_bool) == Some(true)))
+                    .collect();
+                (k.clone(), f)
+            })
+            .collect();
+        assert!(!table.is_empty(), "the table is there");
+        table.sort();
+        json.sort();
+        assert_eq!(table, json);
     }
 
     #[test]

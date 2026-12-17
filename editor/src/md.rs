@@ -213,8 +213,9 @@ fn mark_meta(lines: &[String], end: usize, infos: &mut [LineInfo]) {
             None => 0,
         };
         info.kind = Kind::MetaField { value, label };
-        mark_urls_and_mentions(&lines[i], info);
+        mark_urls_and_mentions(&lines[i], info, true);
     }
+    mark_notes(&lines[..end], &mut infos[..end]);
 }
 
 fn analyze_body(lines: &[String], dialect: Dialect) -> Analysis {
@@ -301,8 +302,8 @@ fn analyze_body(lines: &[String], dialect: Dialect) -> Analysis {
                         if let Some(m) = parse_marker(&lines[l][c..]) {
                             infos[l].marker = Some(Marker {
                                 start: c,
-                                end: c + m.1,
-                                ordered: m.0,
+                                end: c + m.end,
+                                ordered: m.ordered,
                                 depth: list_depth,
                             });
                         }
@@ -471,7 +472,7 @@ fn analyze_body(lines: &[String], dialect: Dialect) -> Analysis {
     }
     for (l, info) in infos.iter_mut().enumerate() {
         if !matches!(info.kind, Kind::Code | Kind::Fence(_)) {
-            mark_urls_and_mentions(&lines[l], info);
+            mark_urls_and_mentions(&lines[l], info, true);
         }
     }
     if slack {
@@ -496,7 +497,7 @@ fn analyze_plain(lines: &[String], dialect: Dialect) -> Analysis {
                 info.styles.push((at..line.len(), Flags { over: true, ..Flags::default() }));
             }
         }
-        mark_urls_and_mentions(line, info);
+        mark_urls_and_mentions(line, info, false);
     }
     mark_notes(lines, &mut infos);
     Analysis { lines: infos, tables: Vec::new(), missing: Vec::new() }
@@ -539,6 +540,32 @@ fn mark_slack_tokens(line: &str, info: &mut LineInfo) {
 pub const NOTE_OPEN: &str = "⟦";
 pub const NOTE_CLOSE: &str = "⟧";
 
+/// A note bracket's place: its line and its byte in that line
+pub type NoteAt = (usize, usize);
+
+/// The ⟦notes⟧ in some lines: each ⟦ and the first ⟧ after it, across lines
+/// too, a second ⟦ before that ⟧ leaving the first one unclosed. The pairs,
+/// and the brackets without their other half.
+pub fn scan_notes(lines: &[String]) -> (Vec<(NoteAt, NoteAt)>, Vec<NoteAt>) {
+    let mut pairs = Vec::new();
+    let mut broken = Vec::new();
+    let mut open: Option<NoteAt> = None;
+    for (l, line) in lines.iter().enumerate() {
+        for (c, ch) in line.char_indices() {
+            match ch {
+                '⟦' => broken.extend(open.replace((l, c))),
+                '⟧' => match open.take() {
+                    Some(o) => pairs.push((o, (l, c))),
+                    None => broken.push((l, c)),
+                },
+                _ => {}
+            }
+        }
+    }
+    broken.extend(open);
+    (pairs, broken)
+}
+
 /// ⟦Notes⟧ to the agent, across lines too: their text and brackets, and a
 /// bracket without its other half
 fn mark_notes(lines: &[String], infos: &mut [LineInfo]) {
@@ -547,54 +574,29 @@ fn mark_notes(lines: &[String], infos: &mut [LineInfo]) {
         f(&mut x);
         x
     };
-    let mut open: Option<(usize, usize)> = None;
-    for (l, line) in lines.iter().enumerate() {
-        let mut from = 0;
-        loop {
-            let next_open = line[from..].find(NOTE_OPEN).map(|i| from + i);
-            let next_close = line[from..].find(NOTE_CLOSE).map(|i| from + i);
-            match (open, next_open, next_close) {
-                (None, Some(o), c) if c.is_none_or(|c| o < c) => {
-                    open = Some((l, o));
-                    from = o + NOTE_OPEN.len();
-                }
-                (None, _, Some(c)) => {
-                    let r = c..c + NOTE_CLOSE.len();
-                    infos[l].styles.push((r, flags(|f| f.note_broken = true)));
-                    from = c + NOTE_CLOSE.len();
-                }
-                (Some((ol, oc)), o, Some(c)) if o.is_none_or(|o| c < o) => {
-                    let w = NOTE_OPEN.len();
-                    infos[ol].note_opens.push(oc);
-                    infos[ol].styles.push((oc..oc + w, flags(|f| f.note_bracket = true)));
-                    infos[l].styles.push((c..c + NOTE_CLOSE.len(), flags(|f| f.note_bracket = true)));
-                    for (k, info) in infos.iter_mut().enumerate().take(l + 1).skip(ol) {
-                        let a = if k == ol { oc + w } else { 0 };
-                        let b = if k == l { c } else { lines[k].len() };
-                        if a < b {
-                            info.styles.push((a..b, flags(|f| f.note = true)));
-                        }
-                    }
-                    open = None;
-                    from = c + NOTE_CLOSE.len();
-                }
-                (Some((ol, oc)), Some(o), _) => {
-                    // a second ⟦ before the first closes: the first has no other half
-                    infos[ol].styles.push((oc..oc + NOTE_OPEN.len(), flags(|f| f.note_broken = true)));
-                    open = Some((l, o));
-                    from = o + NOTE_OPEN.len();
-                }
-                _ => break,
+    let (pairs, broken) = scan_notes(lines);
+    let w = NOTE_OPEN.len();
+    for ((ol, oc), (l, c)) in pairs {
+        infos[ol].note_opens.push(oc);
+        infos[ol].styles.push((oc..oc + w, flags(|f| f.note_bracket = true)));
+        infos[l].styles.push((c..c + NOTE_CLOSE.len(), flags(|f| f.note_bracket = true)));
+        for (k, info) in infos.iter_mut().enumerate().take(l + 1).skip(ol) {
+            let a = if k == ol { oc + w } else { 0 };
+            let b = if k == l { c } else { lines[k].len() };
+            if a < b {
+                info.styles.push((a..b, flags(|f| f.note = true)));
             }
         }
     }
-    if let Some((ol, oc)) = open {
-        infos[ol].styles.push((oc..oc + NOTE_OPEN.len(), flags(|f| f.note_broken = true)));
+    for (l, c) in broken {
+        infos[l].styles.push((c..c + w, flags(|f| f.note_broken = true)));
     }
 }
 
-/// Bare URLs and @mentions, outside code and links
-fn mark_urls_and_mentions(line: &str, info: &mut LineInfo) {
+/// Bare URLs and @mentions, outside code and links. A mention is `@Name`,
+/// or `@[Full Name]` for one of several words, whose brackets are hidden
+/// where the text is rendered (`hide`)
+fn mark_urls_and_mentions(line: &str, info: &mut LineInfo, hide: bool) {
     let taken = |info: &LineInfo, at: usize| {
         let f = info.flags_at(at);
         f.code || f.link
@@ -613,17 +615,32 @@ fn mark_urls_and_mentions(line: &str, info: &mut LineInfo) {
             i = end.max(i + 1);
             continue;
         }
-        if b[i] == b'@' && word_start && i + 1 < b.len() && b[i + 1].is_ascii_alphabetic() && !taken(info, i) {
-            let mut end = i + 1;
-            while end < b.len() && (b[end].is_ascii_alphanumeric() || matches!(b[end], b'_' | b'.' | b'-')) {
-                end += 1;
+        if b[i] == b'@' && word_start && !taken(info, i) {
+            if let Some(close) = rest.strip_prefix("@[").and_then(|r| r.find(']')).filter(|&n| !rest[2..2 + n].trim().is_empty()) {
+                let end = i + 2 + close + 1;
+                info.styles.push((i..end, Flags { mention: true, ..Flags::default() }));
+                if hide {
+                    info.hidden.push(i + 1..i + 2);
+                    info.hidden.push(end - 1..end);
+                }
+                i = end;
+                continue;
             }
-            while end > i + 1 && matches!(b[end - 1], b'.' | b'-') {
-                end -= 1;
+            if rest[1..].chars().next().is_some_and(char::is_alphabetic) {
+                let mut end = i + 1;
+                for c in rest[1..].chars() {
+                    if !(c.is_alphanumeric() || matches!(c, '_' | '.' | '-')) {
+                        break;
+                    }
+                    end += c.len_utf8();
+                }
+                while end > i + 1 && matches!(b[end - 1], b'.' | b'-') {
+                    end -= 1;
+                }
+                info.styles.push((i..end, Flags { mention: true, ..Flags::default() }));
+                i = end;
+                continue;
             }
-            info.styles.push((i..end, Flags { mention: true, ..Flags::default() }));
-            i = end;
-            continue;
         }
         i += line[i..].chars().next().map(char::len_utf8).unwrap_or(1);
     }
@@ -651,25 +668,29 @@ fn quote_prefix(line: &str, depth: usize) -> usize {
     i
 }
 
-/// A list marker at the start of s: whether it's ordered and its length with
-/// the spaces after it
-fn parse_marker(s: &str) -> Option<(bool, usize)> {
+/// A list item's marker at the start of a line, indent removed
+pub struct ListMarker {
+    pub ordered: bool,
+    /// Where the bullet (- * +), or the number with its . or ), ends
+    pub mark: usize,
+    /// Where the spaces after it end, up to four of them
+    pub end: usize,
+}
+
+pub fn parse_marker(s: &str) -> Option<ListMarker> {
     let b = s.as_bytes();
-    let (ordered, mut i) = if !b.is_empty() && matches!(b[0], b'-' | b'*' | b'+') {
-        (false, 1)
-    } else {
-        let d = b.iter().take_while(|c| c.is_ascii_digit()).count();
-        if d > 0 && d < b.len() && matches!(b[d], b'.' | b')') {
-            (true, d + 1)
-        } else {
-            return None;
-        }
+    let d = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    let ordered = match b.get(d) {
+        Some(b'-' | b'*' | b'+') if d == 0 => false,
+        Some(b'.' | b')') if d > 0 => true,
+        _ => return None,
     };
-    let mark = i;
-    while i < b.len() && b[i] == b' ' && i - mark < 4 {
-        i += 1;
+    let mark = d + 1;
+    let mut end = mark;
+    while end < b.len() && b[end] == b' ' && end - mark < 4 {
+        end += 1;
     }
-    Some((ordered, i))
+    Some(ListMarker { ordered, mark, end })
 }
 
 #[cfg(test)]
@@ -729,6 +750,21 @@ mod tests {
     }
 
     #[test]
+    fn a_mention_of_several_words_is_bracketed_and_its_brackets_hidden_where_rendered() {
+        let line = "ask @[Nicolas Fischer] and @Élodie, not @[ ] or a@b.io";
+        let at = |s: &str| line.find(s).unwrap();
+        for d in [Dialect::Markdown, Dialect::Mrkdwn, Dialect::Plain] {
+            let l = &as_dialect(&[line], d).lines[0];
+            assert!(l.flags_at(at("@[N")).mention && l.flags_at(at("Fischer")).mention && l.flags_at(at("] and")).mention, "{d:?}");
+            assert!(!l.flags_at(at(" and")).mention, "{d:?}: the name ends at its bracket");
+            assert!(l.flags_at(at("Élodie") + 2).mention, "{d:?}: a name may start with any letter");
+            assert!(!l.flags_at(at("@[ ]")).mention && !l.flags_at(at("@b")).mention, "{d:?}");
+            let hidden = l.is_hidden(at("[N")) && l.is_hidden(at("] and"));
+            assert_eq!(hidden, d != Dialect::Plain, "{d:?}: brackets hidden only where rendered");
+        }
+    }
+
+    #[test]
     fn notes_are_marked_across_lines_and_a_lone_bracket_is_broken() {
         let a = an(&["a ⟦fix", "this⟧ b ⟧ c ⟦"]);
         assert!(a.lines[0].flags_at(2).note_bracket);
@@ -737,6 +773,16 @@ mod tests {
         assert!(a.lines[1].flags_at(10).note_broken, "a ⟧ with no ⟦");
         let last = "this⟧ b ⟧ c ⟦".rfind('⟦').unwrap();
         assert!(a.lines[1].flags_at(last).note_broken, "a ⟦ never closed");
+    }
+
+    #[test]
+    fn a_note_in_the_front_matter_is_marked_as_one() {
+        for d in [Dialect::Markdown, Dialect::Mrkdwn, Dialect::Plain] {
+            let a = as_dialect(&["---", "destination: slack", "channel: ⟦which one?⟧", "---", "Body ⟦x⟧"], d);
+            let at = "channel: ".len();
+            assert!(a.lines[2].flags_at(at).note_bracket && a.lines[2].flags_at(at + "⟦".len()).note, "{d:?}");
+            assert!(a.lines[4].flags_at("Body ".len()).note_bracket, "{d:?}: the body's notes still");
+        }
     }
 
     fn as_dialect(lines: &[&str], d: Dialect) -> Analysis {

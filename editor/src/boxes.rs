@@ -4,7 +4,7 @@
 use crate::agent::Profile;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use std::ops::Range;
@@ -14,6 +14,49 @@ use unicode_width::UnicodeWidthStr;
 /// The widest a box gets: 64 columns, or the screen less a margin
 pub fn max_width(area: Rect) -> usize {
     (area.width as usize).saturating_sub(6).clamp(16, 64)
+}
+
+/// The colours assumed for a terminal that doesn't tell its own: the dark
+/// background the editor's colours are picked for, and a light grey text
+pub const DEFAULT_COLORS: ((u8, u8, u8), (u8, u8, u8)) = ((0xc8, 0xcc, 0xd4), (0x1c, 0x1e, 0x24));
+/// How much of each colour a cell behind the backdrop keeps
+const BACKDROP_KEEP: f32 = 0.55;
+
+/// Fades everything already drawn in the area toward the terminal's
+/// background (`colors`: its default text and background), for a box to
+/// stand out over it. Kitty image placeholders keep their colour: it names
+/// the image they show.
+pub fn backdrop(buf: &mut Buffer, area: Rect, colors: ((u8, u8, u8), (u8, u8, u8))) {
+    let (text, bg0) = colors;
+    let fade = |c: (u8, u8, u8)| {
+        let mix = |v: u8, b: u8| (b as f32 + (v as f32 - b as f32) * BACKDROP_KEEP).round() as u8;
+        Color::Rgb(mix(c.0, bg0.0), mix(c.1, bg0.1), mix(c.2, bg0.2))
+    };
+    let area = area.intersection(buf.area);
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            if cell.symbol().starts_with('\u{10EEEE}') {
+                continue;
+            }
+            let reverse = cell.modifier.contains(Modifier::REVERSED);
+            let (mut fg, mut bg) = (cell.fg, cell.bg);
+            if reverse {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            cell.fg = fade(match fg {
+                Color::Rgb(r, g, b) => (r, g, b),
+                Color::Reset if reverse => bg0,
+                _ => text,
+            });
+            if let Color::Rgb(r, g, b) = bg {
+                cell.bg = fade((r, g, b));
+            } else if reverse {
+                cell.bg = Color::Reset;
+            }
+            cell.modifier.remove(Modifier::BOLD | Modifier::REVERSED);
+        }
+    }
 }
 
 /// Where a box sits over the draft
@@ -178,5 +221,22 @@ mod tests {
         assert_eq!(rows[0].to_string(), "Ctrl+F  find the next");
         assert_eq!(rows[1].to_string(), "        one here");
         assert!(rows[1].spans.iter().filter(|s| !s.content.trim().is_empty()).all(|s| s.style == desc));
+    }
+
+    #[test]
+    fn the_backdrop_fades_what_is_drawn_but_not_kitty_images() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
+        buf[(0, 0)].set_symbol("a").set_fg(Color::Rgb(0xff, 0xff, 0xff)).set_bg(Color::Rgb(0x1c, 0x1e, 0x24));
+        buf[(1, 0)].set_symbol("b");
+        buf[(2, 0)].set_symbol("\u{10EEEE}\u{0305}").set_fg(Color::Rgb(0, 0x4c, 0x01));
+        buf[(3, 0)].set_symbol("c").set_fg(Color::Rgb(0xff, 0, 0)).modifier = Modifier::BOLD;
+        backdrop(&mut buf, Rect::new(0, 0, 4, 1), DEFAULT_COLORS);
+        let mix = |v: u8, b: u8| (b as f32 + (v as f32 - b as f32) * BACKDROP_KEEP).round() as u8;
+        assert_eq!(buf[(0, 0)].fg, Color::Rgb(mix(0xff, 0x1c), mix(0xff, 0x1e), mix(0xff, 0x24)));
+        assert_eq!(buf[(0, 0)].bg, Color::Rgb(0x1c, 0x1e, 0x24), "the background itself stays");
+        assert_eq!(buf[(1, 0)].fg, Color::Rgb(mix(0xc8, 0x1c), mix(0xcc, 0x1e), mix(0xd4, 0x24)), "the default colour fades too");
+        assert_eq!(buf[(1, 0)].bg, Color::Reset);
+        assert_eq!(buf[(2, 0)].fg, Color::Rgb(0, 0x4c, 0x01), "an image placeholder keeps its colour");
+        assert!(!buf[(3, 0)].modifier.contains(Modifier::BOLD));
     }
 }

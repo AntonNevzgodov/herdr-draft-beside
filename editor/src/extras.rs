@@ -90,10 +90,6 @@ const MAX_FRAMES: usize = 64;
 /// The shortest a frame is shown for (ms); GIFs often leave it unset
 const MIN_DELAY: u32 = 20;
 
-pub fn data() -> PathBuf {
-    crate::mascot::data_dir()
-}
-
 fn mascot_sources(kind: &str) -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> + '_ {
     MASCOT.iter().filter(move |(a, _, _)| *a == kind)
 }
@@ -406,7 +402,7 @@ pub const USAGE: &str = "usage:
 
 /// `draft-editor extras …`; the exit status
 pub fn command(args: &[&str]) -> i32 {
-    let data = data();
+    let data = crate::paths::data_dir();
     let usage = || {
         eprintln!("{USAGE}");
         2

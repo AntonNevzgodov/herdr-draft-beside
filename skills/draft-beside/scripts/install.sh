@@ -53,21 +53,32 @@ case "$(uname -s)-$(uname -m)" in
     ;;
 esac
 
-tmp="$(mktemp -d)"
+# Unpacked next to where it goes, in a folder of its own: moving it in place
+# is then a single rename, so installs running at the same time (two drafts
+# updating together) never meet a half-written editor or each other's files
+mkdir -p "$dir"
+tmp="$(mktemp -d "$dir/.download.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 url="$releases/v$version/draft-editor-$target.tar.gz"
-if ! curl -fsSL --max-time 120 "$url" -o "$tmp/editor.tar.gz" || ! curl -fsSL --max-time 30 "$url.sha256" -o "$tmp/editor.sha256"; then
+# DRAFT_DOWNLOAD names the file to download the release to, and gets its size
+# in DRAFT_DOWNLOAD.size first when the server tells it, so the caller can
+# show how far the download is (the editor's update offer)
+archive="${DRAFT_DOWNLOAD:-$tmp/editor.tar.gz}"
+if [[ -n "${DRAFT_DOWNLOAD:-}" ]]; then
+  { curl -fsSIL --max-time 20 "$url" 2>/dev/null || true; } |
+    tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { if (n != "") print n }' >"$archive.size"
+fi
+if ! curl -fsSL --max-time 300 "$url" -o "$archive" || ! curl -fsSL --max-time 30 "$url.sha256" -o "$tmp/editor.sha256"; then
   echo "couldn't download $url" >&2
   exit 1
 fi
 want="$(awk '{print $1; exit}' "$tmp/editor.sha256")"
-got="$( (shasum -a 256 "$tmp/editor.tar.gz" 2>/dev/null || sha256sum "$tmp/editor.tar.gz") | awk '{print $1}')"
+got="$( (shasum -a 256 "$archive" 2>/dev/null || sha256sum "$archive") | awk '{print $1}')"
 if [[ -z "$want" || "$want" != "$got" ]]; then
   echo "the download doesn't match its checksum; not installed" >&2
   exit 1
 fi
-tar -xzf "$tmp/editor.tar.gz" -C "$tmp" draft-editor
+tar -xzf "$archive" -C "$tmp" draft-editor
 chmod +x "$tmp/draft-editor"
-mkdir -p "$dir"
 mv -f "$tmp/draft-editor" "$bin"
 echo "$bin"

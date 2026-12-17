@@ -12,7 +12,7 @@ use ratatui::text::Span;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Duration;
 
 const PH: char = '\u{10EEEE}';
@@ -42,16 +42,6 @@ pub fn cells(cols: usize, row: usize) -> String {
         s.push(PH);
     }
     s
-}
-
-/// The editor's data folder: the extras live outside the plugin
-pub fn data_dir() -> PathBuf {
-    let base = std::env::var("XDG_DATA_HOME")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share"));
-    base.join("draft-beside")
 }
 
 /// A PNG sent as a cols x rows-cell virtual placement with this image id
@@ -87,11 +77,11 @@ pub struct Mascot {
 }
 
 impl Mascot {
-    /// The agent kind's sheets sent to the terminal, their ids from
-    /// base_id on in the states' sorted order (so every draft gives each
-    /// sheet the same id); none when it has no mascot
-    pub fn load(kind: &str, base_id: u32, out: &mut impl Write) -> Option<Mascot> {
-        let dir = data_dir().join("mascot").join(kind);
+    /// The agent kind's sheets in the data folder sent to the terminal,
+    /// their ids from base_id on in the states' sorted order (so every draft
+    /// gives each sheet the same id); none when it has no mascot
+    pub fn load(data: &Path, kind: &str, base_id: u32, out: &mut impl Write) -> Option<Mascot> {
+        let dir = data.join("mascot").join(kind);
         let states: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("sheets.json")).ok()?).ok()?;
         let mut names: Vec<&String> = states.as_object()?.keys().collect();
         names.sort();
@@ -118,8 +108,9 @@ impl Mascot {
     }
 
     /// The state's frame shown after a while: its cells, and how long until
-    /// the next frame (none for a still)
-    pub fn frame(&self, state: &str, shown: Duration) -> Option<(Span<'static>, Option<Duration>)> {
+    /// the next frame (none for a still). Played once, it stays on its last
+    /// frame after that.
+    pub fn frame(&self, state: &str, shown: Duration, once: bool) -> Option<(Span<'static>, Option<Duration>)> {
         // a state without a sheet keeps the mascot's room, so the title
         // doesn't shift
         let Some(s) = self.sheets.get(state) else {
@@ -131,6 +122,9 @@ impl Mascot {
         }
         let delay = |k: usize| s.delays.get(k).copied().unwrap_or(100).max(10);
         let cycle: u64 = (0..s.rows).map(delay).sum();
+        if once && shown.as_millis() as u64 >= cycle {
+            return Some((Span::styled(cells(s.cols, s.rows - 1), Style::default().fg(color)), None));
+        }
         let mut t = shown.as_millis() as u64 % cycle;
         let mut row = 0;
         while t >= delay(row) {
@@ -159,16 +153,19 @@ mod tests {
             sheets: HashMap::from([("working".to_string(), Sheet { id: 0x4d_0000, rows: 3, cols: 2, delays: vec![100, 200, 100] })]),
             cols: 2,
         };
-        let row = |ms| {
-            let (span, next) = m.frame("working", Duration::from_millis(ms)).unwrap();
+        let row = |ms, once| {
+            let (span, next) = m.frame("working", Duration::from_millis(ms), once).unwrap();
             let d = span.content.chars().nth(1).unwrap();
-            (DIACRITICS.iter().position(|x| *x == d as u32).unwrap(), next.unwrap().as_millis())
+            (DIACRITICS.iter().position(|x| *x == d as u32).unwrap(), next.map(|n| n.as_millis()))
         };
-        assert_eq!(row(0), (0, 100));
-        assert_eq!(row(150), (1, 150));
-        assert_eq!(row(350), (2, 50));
-        assert_eq!(row(400), (0, 100), "loops");
-        let (span, _) = m.frame("working", Duration::ZERO).unwrap();
+        assert_eq!(row(0, false), (0, Some(100)));
+        assert_eq!(row(150, false), (1, Some(150)));
+        assert_eq!(row(350, false), (2, Some(50)));
+        assert_eq!(row(400, false), (0, Some(100)), "loops");
+        assert_eq!(row(350, true), (2, Some(50)), "played once: the same until its end");
+        assert_eq!(row(400, true), (2, None), "then its last frame, still");
+        assert_eq!(row(5000, true), (2, None));
+        let (span, _) = m.frame("working", Duration::ZERO, false).unwrap();
         assert_eq!(span.style.fg, Some(Color::Rgb(0x4d, 0, 0)), "the image id as the colour");
     }
 }

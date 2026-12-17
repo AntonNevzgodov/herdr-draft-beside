@@ -6,12 +6,12 @@ use ratatui::style::Color;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Debug)]
 pub struct Profile {
@@ -53,6 +53,10 @@ fn profile(profiles: &Value, kind: &str) -> Profile {
     }
 }
 
+/// How long the watcher waits before asking again while herdr or the agent
+/// is unavailable
+const WATCH_RETRY: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(2) };
+
 /// Wakes the editor's loop when news arrives from a background thread
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 type WakerSlot = Arc<Mutex<Option<Waker>>>;
@@ -66,7 +70,16 @@ fn wake(slot: &WakerSlot) {
 
 enum Msg {
     Line(String),
-    Sent { code: i32, err: String },
+    Sent { code: i32, err: String, at: SystemTime },
+}
+
+/// What became of a message `send` queued, by the id it gave it
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sent {
+    /// It reached the agent; when the send returned
+    Delivered(u64, SystemTime),
+    /// It was given up on
+    Dropped(u64),
 }
 
 /// Something the editor should tell the user, in the agent's box
@@ -88,10 +101,14 @@ pub struct Agent {
     watcher: Arc<Mutex<Option<u32>>>,
     stopped: Arc<AtomicBool>,
     waker: WakerSlot,
-    pending: VecDeque<String>,
+    /// The messages yet to go out, by id, the one being sent first
+    pending: VecDeque<(u64, String)>,
+    next_id: u64,
     sending: bool,
     retries: u32,
     retry_at: Option<Instant>,
+    /// Messages dropped since the last one that went out
+    failed: usize,
     /// Following the agent from this draft's request until it finishes, so
     /// work on requests from elsewhere doesn't show here
     awaiting: bool,
@@ -99,6 +116,8 @@ pub struct Agent {
     awaiting_since: Instant,
     pub work_start: Instant,
     pub notices: Vec<Notice>,
+    /// What became of the messages sent, in order, for the editor to take
+    pub sent: Vec<Sent>,
 }
 
 impl Agent {
@@ -123,14 +142,17 @@ impl Agent {
             stopped: Arc::new(AtomicBool::new(false)),
             waker: Arc::new(Mutex::new(None)),
             pending: VecDeque::new(),
+            next_id: 0,
             sending: false,
             retries: 0,
             retry_at: None,
+            failed: 0,
             awaiting: false,
             seen_busy: false,
             awaiting_since: Instant::now(),
             work_start: Instant::now(),
             notices: Vec::new(),
+            sent: Vec::new(),
         }
     }
 
@@ -172,7 +194,7 @@ impl Agent {
                 let until: Vec<&str> = ["idle", "working", "blocked", "done", "unknown"].into_iter().filter(|s| *s != last).collect();
                 let child = herdr.agent_wait_command(&pane, &until).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
                 let Ok(child) = child else {
-                    thread::sleep(Duration::from_secs(2));
+                    thread::sleep(WATCH_RETRY);
                     continue;
                 };
                 *slot.lock().unwrap() = Some(child.id());
@@ -183,7 +205,7 @@ impl Agent {
                 }
                 let info = out.ok().and_then(|o| crate::herdr::reply(o.status.success(), &o.stdout, &o.stderr).ok());
                 let Some(info) = info.as_ref().and_then(AgentInfo::from_reply).filter(|i| !i.status.is_empty()) else {
-                    thread::sleep(Duration::from_secs(2));
+                    thread::sleep(WATCH_RETRY);
                     continue;
                 };
                 let mut lines = Vec::new();
@@ -211,24 +233,33 @@ impl Agent {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         if let Some(pid) = self.watcher.lock().unwrap().take() {
-            let _ = Command::new("kill").arg(pid.to_string()).status();
+            if let Ok(pid) = libc::pid_t::try_from(pid) {
+                // SAFETY: ends the watcher's own child process
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
         }
     }
 
-    pub fn send(&mut self, msg: String) {
+    /// Queues a message; its id, which `sent` later reports on. None when
+    /// no agent is linked, so it never goes out.
+    pub fn send(&mut self, msg: String) -> Option<u64> {
         if !self.linked() {
             self.notice("Not linked to an agent pane", 4);
-            return;
+            return None;
         }
-        self.pending.push_back(msg);
+        let id = self.next_id;
+        self.next_id += 1;
+        self.pending.push_back((id, msg));
         if self.pending.len() == 1 && !self.sending {
             self.retries = 0;
+            self.failed = 0;
             self.flush();
         }
+        Some(id)
     }
 
     fn flush(&mut self) {
-        let Some(msg) = self.pending.front().cloned() else { return };
+        let Some((_, msg)) = self.pending.front().cloned() else { return };
         self.sending = true;
         self.retry_at = None;
         // followed from before the prompt goes out: the watcher can report
@@ -241,8 +272,8 @@ impl Agent {
         let name = self.profile.name.clone();
         thread::spawn(move || {
             let msg = match herdr.send(&pane, &name, &msg) {
-                Ok(()) => Msg::Sent { code: 0, err: String::new() },
-                Err((code, err)) => Msg::Sent { code, err },
+                Ok(()) => Msg::Sent { code: 0, err: String::new(), at: SystemTime::now() },
+                Err((code, err)) => Msg::Sent { code, err, at: SystemTime::now() },
             };
             let _ = tx.send(msg);
             wake(&waker);
@@ -276,10 +307,14 @@ impl Agent {
         self.status = line.to_string();
     }
 
-    fn on_sent(&mut self, code: i32, err: &str) {
+    fn on_sent(&mut self, code: i32, err: &str, at: SystemTime) {
         self.sending = false;
         if code == 0 {
-            self.pending.pop_front();
+            if let Some((id, _)) = self.pending.pop_front() {
+                self.sent.push(Sent::Delivered(id, at));
+            }
+            self.retries = 0;
+            self.failed = 0;
             self.flush();
             return;
         }
@@ -296,9 +331,16 @@ impl Agent {
             self.retry_at = Some(Instant::now() + Duration::from_secs(3));
             return;
         }
-        self.pending.clear();
+        // only this message is dropped: the next ones are tried in turn
+        if let Some((id, _)) = self.pending.pop_front() {
+            self.sent.push(Sent::Dropped(id));
+        }
+        self.retries = 0;
+        self.failed += 1;
         let msg: String = err.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(61).collect();
-        self.notice(&format!("✗ Not sent: {msg}"), 8);
+        let what = if self.failed == 1 { "Not sent".to_string() } else { format!("{} not sent", self.failed) };
+        self.notice(&format!("✗ {what}: {msg}"), 8);
+        self.flush();
     }
 
     /// Takes in the watcher's lines and the sends' results; true when
@@ -309,7 +351,7 @@ impl Agent {
             changed = true;
             match m {
                 Msg::Line(l) => self.on_line(&l),
-                Msg::Sent { code, err } => self.on_sent(code, &err),
+                Msg::Sent { code, err, at } => self.on_sent(code, &err, at),
             }
         }
         if !self.sending && self.retry_at.is_some_and(|t| Instant::now() >= t) {
@@ -368,6 +410,21 @@ mod tests {
         Agent::with("w1:p1".into(), "claude".into(), crate::herdr::tests::fake().0)
     }
 
+    /// Messages queued as if `send` had, the first one on its way
+    fn queue(a: &mut Agent, msgs: &[&str]) {
+        for m in msgs {
+            a.pending.push_back((a.next_id, m.to_string()));
+            a.next_id += 1;
+        }
+        a.sending = true;
+    }
+
+    fn queued(a: &Agent) -> Vec<&str> {
+        a.pending.iter().map(|(_, m)| m.as_str()).collect()
+    }
+
+    const NOW: SystemTime = SystemTime::UNIX_EPOCH;
+
     #[test]
     fn the_profile_comes_from_the_skills_agents_json() {
         let a = agent();
@@ -396,16 +453,110 @@ mod tests {
     #[test]
     fn a_busy_agent_is_retried_and_a_failure_is_told() {
         let mut a = agent();
-        a.pending.push_back("x".into());
-        a.sending = true;
-        a.on_sent(3, "");
+        queue(&mut a, &["x"]);
+        a.on_sent(3, "", NOW);
         assert_eq!(a.pending.len(), 1, "kept for a retry");
         assert!(a.retry_at.is_some());
         assert!(a.notices[0].text.contains("waiting on a prompt"));
         a.sending = true;
-        a.on_sent(5, "agent_not_found: no agent in pane w1:p1\n");
+        a.on_sent(5, "agent_not_found: no agent in pane w1:p1\n", NOW);
         assert!(a.pending.is_empty());
         assert!(a.notices.last().unwrap().text.starts_with("✗ Not sent: agent_not_found"));
+    }
+
+    /// Takes in the watcher's lines until the agent is as wanted, for at
+    /// most two seconds
+    fn until(a: &mut Agent, what: &str, done: impl Fn(&Agent) -> bool) {
+        let start = Instant::now();
+        while !done(a) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}: still {} {}", a.kind, a.status);
+            a.poll();
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn the_watcher_follows_the_agent_and_retries_while_herdr_or_it_is_away() {
+        let (_, dir) = crate::herdr::tests::fake();
+        // herdr's program isn't there at first
+        let bin = dir.join("herdr");
+        let herdr = Herdr::with(bin.to_string_lossy(), vec![("FAKE_HERDR_DIR".into(), dir.to_string_lossy().into())]);
+        let mut a = Agent::with("w1:p1".into(), String::new(), herdr);
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = wakes.clone();
+        a.set_waker(Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }));
+        a.watch();
+        thread::sleep(WATCH_RETRY * 3);
+        assert!(!a.poll() && a.status.is_empty());
+        let calls = || std::fs::read_to_string(dir.join("calls")).unwrap_or_default().lines().filter(|l| l.starts_with("agent wait w1:p1")).count();
+        assert_eq!(calls(), 0);
+
+        // herdr, but no agent in the pane yet: asked again and again
+        std::os::unix::fs::symlink(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fake-herdr/herdr"), &bin).unwrap();
+        let start = Instant::now();
+        while calls() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(10), "retried");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!a.poll() && a.status.is_empty());
+
+        std::fs::write(dir.join("agent"), "claude idle\n").unwrap();
+        until(&mut a, "an agent turns up", |a| a.kind == "claude" && a.status == "idle");
+        assert_eq!(a.profile.name, "Claude");
+        assert!(wakes.load(Ordering::SeqCst) >= 2, "woken for its kind and its status");
+        let wait = std::fs::read_to_string(dir.join("calls")).unwrap().lines().rev().find(|l| l.starts_with("agent wait")).unwrap().to_string();
+        assert!(!wait.contains("--until idle"), "waits for a change from idle: {wait}");
+
+        std::fs::write(dir.join("agent"), "claude working\n").unwrap();
+        until(&mut a, "its status changes", |a| a.status == "working");
+        std::fs::write(dir.join("agent"), "codex idle\n").unwrap();
+        until(&mut a, "another kind takes over", |a| a.kind == "codex" && a.status == "idle");
+        assert_eq!(a.profile.name, "Codex");
+        a.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_send_drops_only_its_message_and_counts_the_ones_dropped() {
+        let mut a = agent();
+        queue(&mut a, &["a", "b", "c"]);
+        a.on_sent(5, "agent_not_found: no agent in pane w1:p1", NOW);
+        assert_eq!(queued(&a), ["b", "c"], "the rest still go out");
+        assert!(a.sending, "the next one is on its way");
+        assert_eq!(a.notices.last().unwrap().text, "✗ Not sent: agent_not_found: no agent in pane w1:p1");
+        a.on_sent(5, "agent_not_found: no agent in pane w1:p1", NOW);
+        assert_eq!(queued(&a), ["c"]);
+        assert!(a.notices.last().unwrap().text.starts_with("✗ 2 not sent: "));
+        a.on_sent(0, "", NOW);
+        assert!(a.pending.is_empty());
+        assert_eq!(a.failed, 0);
+        assert_eq!(a.sent, [Sent::Dropped(0), Sent::Dropped(1), Sent::Delivered(2, NOW)], "each one's fate, by its id");
+    }
+
+    #[test]
+    fn a_message_that_went_out_gives_the_next_one_its_full_retries() {
+        let mut a = agent();
+        queue(&mut a, &["a", "b"]);
+        a.on_sent(4, "", NOW);
+        assert_eq!(a.retries, 1);
+        a.sending = true;
+        a.on_sent(0, "", NOW);
+        assert_eq!((a.retries, a.pending.len()), (0, 1), "the retries start over for the next");
+        a.on_sent(3, "", NOW);
+        let resend: Vec<_> = a.notices.iter().filter(|n| n.text.ends_with("will resend")).collect();
+        assert_eq!(resend.len(), 2, "the next one's wait is told too");
+    }
+
+    #[test]
+    fn each_message_sent_gets_its_own_id_and_none_goes_out_unlinked() {
+        let mut a = Agent::with(String::new(), "claude".into(), crate::herdr::tests::fake().0);
+        assert_eq!(a.send("x".into()), None);
+        let mut a = agent();
+        a.sending = true;
+        assert_eq!((a.send("a".into()), a.send("b".into())), (Some(0), Some(1)));
+        assert_eq!(queued(&a), ["a", "b"]);
     }
 
     #[test]

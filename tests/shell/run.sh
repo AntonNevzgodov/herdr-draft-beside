@@ -9,13 +9,8 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 export SKILL="$(cd "$here/../../skills/draft-beside" && pwd)"
 export REPO="$(cd "$here/../.." && pwd)"
-export PATH="$REPO/tests/fake-herdr:$PATH"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-# The calling agent's own session must not leak into the scripts under test
-unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH HERDR_BIN_PATH \
-  CODEX_THREAD_ID CLAUDE_PLUGIN_ROOT CLAUDE_PLUGIN_DATA \
-  DRAFT_AGENT_PANE DRAFT_AGENT_KIND DRAFT_FILE DRAFT_EDITOR DRAFT_ZDOTDIR
 
 . "$here/lib.sh"
 
@@ -26,11 +21,11 @@ for spec in "$here"/${1:-*}_spec.sh; do
   tests="$(sed -n 's/^\(test_[a-z0-9_]*\)().*/\1/p' "$spec")"
   for t in $tests; do
     T="$tmp/$t"
-    mkdir -p "$T/herdr" "$T/data"
+    mkdir -p "$T/data"
     # A test's background processes end with it, whatever its outcome
     if out="$(
       trap 'kill $(jobs -p) 2>/dev/null' EXIT
-      export T FAKE_HERDR_DIR="$T/herdr" XDG_DATA_HOME="$T/data"
+      export T XDG_DATA_HOME="$T/data"
       . "$spec"
       "$t" 2>&1
     )"; then

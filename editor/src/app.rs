@@ -1,8 +1,8 @@
 // The editor: the draft's rows on screen, the keys and the mouse, and the
 // file kept in step with the disk.
-use crate::agent::{reply_lines, reply_path, Agent};
+use crate::agent::{reply_lines, reply_path, Agent, Sent};
 use crate::boxes::{self, Place};
-use crate::changes::changes;
+use crate::changes::{self, changes};
 use crate::extras::Extra;
 use crate::mascot::Mascot;
 use crate::term::NoClear;
@@ -21,10 +21,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::{Frame, Terminal};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -33,6 +33,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 const AUTOSAVE: Duration = Duration::from_millis(300);
 const DISK_CHECK: Duration = Duration::from_secs(3);
+/// How long the draft's size and time on disk hold still before it's read
+const DISK_SETTLE: Duration = Duration::from_millis(30);
+/// How long after a failed save the next try waits
+const SAVE_RETRY: Duration = Duration::from_secs(5);
 const RESIZE_SETTLE: Duration = Duration::from_millis(30);
 const FRAME: Duration = Duration::from_millis(16);
 const GESTURE_REST: Duration = Duration::from_millis(150);
@@ -42,6 +46,9 @@ enum Wake {
     Input(Event),
     Disk,
     Agent,
+    /// Background work moved on: the extras setting up, the editor's
+    /// update downloading
+    Work,
 }
 
 /// The header's underline and the scroll bar's line; the bar's part in view
@@ -74,9 +81,14 @@ pub struct App {
     synced: u64,
     last_edit: Instant,
     /// The draft's size and time on disk when last looked at, and when
-    disk_stat: Option<(SystemTime, u64)>,
+    disk_stat: Option<DiskStat>,
     disk_checked: Instant,
     disk_changed: bool,
+    /// A new size and time on disk, and since when, waiting to hold still
+    disk_settle: Option<(Option<DiskStat>, Instant)>,
+    /// After a failed save: when to try again, and why it failed
+    save_retry: Option<Instant>,
+    save_error: Option<String>,
     toast: Option<(String, Instant)>,
     quit: bool,
     /// The rows of every line, kept until the text, the width or the raw
@@ -92,9 +104,12 @@ pub struct App {
     /// The request being typed in the agent's box
     ask: Option<Ask>,
     reply_mtime: Option<SystemTime>,
-    /// The draft as the agent last saw it: as it wrote it, or as a message
-    /// last told it. Its messages carry the changes since.
+    /// The draft as the agent last saw it: as opened or as the last message
+    /// it replied to told it, with its own edits since applied. Its messages
+    /// carry the changes since.
     agent_seen: String,
+    /// The messages the agent hasn't replied to yet, oldest first
+    told: VecDeque<Told>,
     /// The destinations' labels and colours (assets/destinations.json), and
     /// the destination's logo's image id once it's sent to the terminal
     dests: serde_json::Value,
@@ -144,11 +159,22 @@ pub struct App {
     /// shown, and the version last offered, so a no isn't asked again
     update: Option<Update>,
     update_for: Option<String>,
+    /// The plugin's skill folder once looked for, and its manifest's time
+    /// when last read
+    skill: Option<Option<PathBuf>>,
+    manifest_mtime: Option<SystemTime>,
     /// The editor to reopen the draft in, once the loop ends
     pub relaunch: Option<PathBuf>,
     /// The loop runs: the update and extras offers come up only then, never
     /// in tests
     running: bool,
+    /// The data folder (paths.rs)
+    data: PathBuf,
+    /// The terminal's default text and background colours, which a box's
+    /// backdrop fades toward
+    pub colors: ((u8, u8, u8), (u8, u8, u8)),
+    /// Wakes the loop from a background thread, once the loop runs
+    waker: Option<crate::agent::Waker>,
 }
 
 /// The offer to update the editor to the plugin's version
@@ -274,6 +300,15 @@ struct Find {
     count: (usize, usize),
 }
 
+/// A message to the agent not yet replied to: the draft as it told it,
+/// with the agent's own edits since applied; the id the agent's queue gave
+/// it, and when it reached the agent
+struct Told {
+    text: String,
+    id: Option<u64>,
+    delivered: Option<SystemTime>,
+}
+
 struct Ask {
     field: Field,
     /// The selection's place and quote, for an ask about it; none for a
@@ -283,6 +318,49 @@ struct Ask {
 
 fn mtime(p: &std::path::Path) -> Option<SystemTime> {
     fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// A file's time and size on disk
+type DiskStat = (SystemTime, u64);
+
+fn disk_stat(p: &Path) -> Option<DiskStat> {
+    fs::metadata(p).ok().and_then(|m| Some((m.modified().ok()?, m.len())))
+}
+
+/// Writes the draft whole or not at all, so a reader never sees half of it:
+/// to a file beside it, then renamed over it; in place in a folder the
+/// editor can't add files to. A read-only draft stays unwritten. Gives the
+/// written file's time and size on disk.
+fn write_draft(path: &Path, text: &str) -> io::Result<Option<DiskStat>> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let perms = match fs::metadata(&target) {
+        Ok(m) if m.permissions().readonly() => return Err(io::ErrorKind::PermissionDenied.into()),
+        Ok(m) => Some(m.permissions()),
+        Err(_) => None,
+    };
+    let name = target.file_name().and_then(|s| s.to_str()).unwrap_or("draft.md");
+    let tmp = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    if let Err(e) = fs::write(&tmp, text) {
+        let _ = fs::remove_file(&tmp);
+        if e.kind() != io::ErrorKind::PermissionDenied {
+            return Err(e);
+        }
+        fs::write(&target, text)?;
+        return Ok(disk_stat(&target));
+    }
+    let written = (|| {
+        if let Some(p) = perms {
+            fs::set_permissions(&tmp, p)?;
+        }
+        // a rename keeps the file's time, so this is the draft's once renamed
+        let stat = disk_stat(&tmp);
+        fs::rename(&tmp, &target)?;
+        Ok(stat)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -305,6 +383,7 @@ impl App {
             doc.cursor = doc.clamp(Pos::new(m.end + blank, 0));
         }
         let an = analyze(&doc.lines);
+        let on_disk = disk_stat(&path);
         // coloured on the first refresh
         App {
             doc,
@@ -324,9 +403,12 @@ impl App {
             base: text.replace("\r\n", "\n"),
             synced: 0,
             last_edit: Instant::now(),
-            disk_stat: None,
+            disk_stat: on_disk,
             disk_checked: Instant::now(),
             disk_changed: false,
+            disk_settle: None,
+            save_retry: None,
+            save_error: None,
             toast: None,
             quit: false,
             layout: RefCell::new(None),
@@ -337,6 +419,7 @@ impl App {
             ask: None,
             reply_mtime: None,
             agent_seen: text.replace("\r\n", "\n"),
+            told: VecDeque::new(),
             dests: serde_json::from_str(crate::assets::DESTINATIONS).unwrap_or(serde_json::Value::Null),
             logo: None,
             find: None,
@@ -362,8 +445,13 @@ impl App {
             extras_work: None,
             update: None,
             update_for: None,
+            skill: None,
+            manifest_mtime: None,
             relaunch: None,
             running: false,
+            data: crate::paths::data_dir(),
+            colors: boxes::DEFAULT_COLORS,
+            waker: None,
         }
     }
 
@@ -376,7 +464,7 @@ impl App {
             return;
         };
         let icon = icon.to_string();
-        let own = fs::read(crate::mascot::data_dir().join("icons").join(&icon)).ok();
+        let own = fs::read(self.data.join("icons").join(&icon)).ok();
         if let Some(png) = own.or_else(|| crate::assets::logo(&icon).map(<[u8]>::to_vec)) {
             if crate::mascot::send_image(&mut io::stdout(), &png, id as u32, 2, 1).is_ok() {
                 self.logo = Some(id as u32);
@@ -475,36 +563,72 @@ impl App {
         self.popup = Some((lines, secs.map(|s| Instant::now() + Duration::from_secs(s)), "done"));
     }
 
-    /// The draft's changes since the agent last saw it, written to
-    /// .<name>.diff: their lines and the diff file's name. The draft is then
-    /// what the agent has seen.
+    /// For a message about to go to the agent: the draft's changes since the
+    /// agent last saw it, written to .<name>.diff, their lines and the diff
+    /// file's name. What it has seen moves on only once it replies, so until
+    /// then each diff takes in the ones before it. The message is recorded
+    /// as told; `send` gives it its id.
     fn new_changes(&mut self) -> Option<(String, String)> {
         let now = self.doc.text();
+        self.told.push_back(Told { text: now.clone(), id: None, delivered: None });
         let file = self.path.file_name().and_then(|s| s.to_str()).unwrap_or("draft.md").to_string();
         let c = changes(&file, &self.agent_seen, &now)?;
         let diff_path = self.path.with_file_name(format!(".{}.diff", self.name()));
         if fs::write(&diff_path, &c.diff).is_err() {
             return None;
         }
-        self.agent_seen = now;
         let diff_name = diff_path.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
         Some((c.lines, diff_name))
+    }
+
+    /// Whether a message goes out to an agent
+    fn linked(&self) -> bool {
+        self.agent.as_ref().is_some_and(|a| a.linked())
     }
 
     /// Cmd+S: the draft saved, and the agent told what changed
     fn saved_message(&mut self) -> String {
         self.save_now();
         let name = self.name();
-        match self.new_changes() {
+        let changed = if self.linked() { self.new_changes() } else { None };
+        match changed {
             Some((lines, diff)) => format!("[draft] saved \"{name}\": lines {lines} changed (diff in {diff})"),
             None => format!("[draft] saved \"{name}\": no changes since your last look"),
         }
     }
 
     fn send(&mut self, msg: String) {
-        match self.agent.as_mut() {
+        let id = match self.agent.as_mut() {
             Some(a) => a.send(msg),
-            None => self.notice("Not linked to an agent pane", 4),
+            None => {
+                self.notice("Not linked to an agent pane", 4);
+                None
+            }
+        };
+        // the message new_changes recorded last is this one
+        match id {
+            Some(id) => {
+                if let Some(t) = self.told.back_mut().filter(|t| t.id.is_none()) {
+                    t.id = Some(id);
+                }
+            }
+            None => self.told.retain(|t| t.id.is_some()),
+        }
+    }
+
+    /// Takes in what became of the messages sent: one dropped was never
+    /// told, one delivered waits for the reply that comes after it
+    fn take_sent(&mut self) {
+        let Some(a) = self.agent.as_mut() else { return };
+        for s in a.sent.drain(..) {
+            match s {
+                Sent::Delivered(id, at) => {
+                    if let Some(t) = self.told.iter_mut().find(|t| t.id == Some(id)) {
+                        t.delivered = Some(at);
+                    }
+                }
+                Sent::Dropped(id) => self.told.retain(|t| t.id != Some(id)),
+            }
         }
     }
 
@@ -522,12 +646,13 @@ impl App {
     }
 
     /// The mascot frame for the box shown (key names it: a new box starts
-    /// the animation over), noting when the next frame is due
-    fn mascot_frame(&mut self, key: &str, state: &str) -> Option<Span<'static>> {
+    /// the animation over), noting when the next frame is due; played once,
+    /// it then holds its last frame
+    fn mascot_frame(&mut self, key: &str, state: &str, once: bool) -> Option<Span<'static>> {
         if self.box_shown.0 != key {
             self.box_shown = (key.to_string(), Instant::now());
         }
-        let (span, next) = self.mascot.as_ref()?.frame(state, self.box_shown.1.elapsed())?;
+        let (span, next) = self.mascot.as_ref()?.frame(state, self.box_shown.1.elapsed(), once)?;
         self.mascot_next = next.map(|d| Instant::now() + d);
         Some(span)
     }
@@ -540,7 +665,7 @@ impl App {
             return;
         }
         self.mascot_kind = a.kind.clone();
-        self.mascot = a.profile.mascot_image_id.and_then(|id| Mascot::load(&a.kind, id, &mut io::stdout()));
+        self.mascot = a.profile.mascot_image_id.and_then(|id| Mascot::load(&self.data, &a.kind, id, &mut io::stdout()));
         self.update_note_marker();
     }
 
@@ -550,14 +675,27 @@ impl App {
         if self.update.is_some() {
             return;
         }
-        let Some(skill) = crate::update::skill_dir() else { return };
-        let Some(version) = crate::update::wanted(&skill) else { return };
+        let skill = self.skill.get_or_insert_with(crate::update::skill_dir).clone();
+        if let Some(skill) = skill {
+            self.check_version_in(&skill);
+        }
+    }
+
+    /// The plugin's version, read again only when its manifest's time
+    /// changes: this runs every few seconds
+    fn check_version_in(&mut self, skill: &std::path::Path) {
+        let stamp = mtime(&crate::update::manifest(skill));
+        if stamp == self.manifest_mtime {
+            return;
+        }
+        self.manifest_mtime = stamp;
+        let Some(version) = crate::update::wanted(skill) else { return };
         if self.update_for.as_deref() == Some(version.as_str()) {
             return;
         }
         self.update_for = Some(version.clone());
         self.extras = None;
-        self.update = Some(Update::Ask { rebuild: crate::update::local_build(&skill).is_some(), version });
+        self.update = Some(Update::Ask { rebuild: crate::update::local_build(skill).is_some(), version });
     }
 
     fn update_key(&mut self, k: KeyEvent) {
@@ -566,11 +704,27 @@ impl App {
             (Some(Update::Ask { rebuild: true, .. }), KeyCode::Esc | KeyCode::Enter) => self.update = None,
             (Some(Update::Ask { version, .. } | Update::Failed { version, .. }), KeyCode::Enter) => {
                 let version = version.clone();
+                // another draft may have installed it already
+                let have = crate::update::installed(&self.data, &version);
+                if have.is_file() {
+                    self.reopen_in(have);
+                    return;
+                }
+                let Some(skill) = crate::update::skill_dir() else {
+                    self.update = Some(Update::Failed { version, error: "can't find the skill's install.sh".into() });
+                    return;
+                };
                 let progress = Arc::new(Mutex::new(crate::update::Progress::default()));
                 let (tx, rx) = channel();
-                let (v, p) = (version.clone(), progress.clone());
+                let (p, waker) = (progress.clone(), self.waker.clone());
                 std::thread::spawn(move || {
-                    let _ = tx.send(crate::update::download(&v, p));
+                    let wake = || {
+                        if let Some(w) = &waker {
+                            w();
+                        }
+                    };
+                    let _ = tx.send(crate::update::download(crate::update::install_command(&skill), p, &wake));
+                    wake();
                 });
                 self.update = Some(Update::Downloading { version, progress, rx });
             }
@@ -585,13 +739,16 @@ impl App {
         let Ok(r) = rx.try_recv() else { return };
         let version = version.clone();
         match r {
-            Ok(editor) => {
-                self.update = None;
-                self.relaunch = Some(editor);
-                self.quit = true;
-            }
+            Ok(editor) => self.reopen_in(editor),
             Err(error) => self.update = Some(Update::Failed { version, error }),
         }
+    }
+
+    /// Ends the loop, for the draft to reopen in this editor
+    fn reopen_in(&mut self, editor: PathBuf) {
+        self.update = None;
+        self.relaunch = Some(editor);
+        self.quit = true;
     }
 
     /// Stops following the agent, before the editor ends or reopens
@@ -610,7 +767,7 @@ impl App {
         }
         self.extras_for = Some(kind.clone());
         let has_mascot = self.agent.as_ref().is_some_and(|a| a.profile.mascot_image_id.is_some());
-        let data = crate::mascot::data_dir();
+        let data = self.data.clone();
         let items = crate::extras::to_offer(&data, &kind, has_mascot);
         if items.is_empty() {
             return;
@@ -657,23 +814,36 @@ impl App {
         let total = wanted.iter().map(|e| e.steps(&kind)).sum();
         let work = Arc::new(Mutex::new(Work { total, ..Work::default() }));
         self.extras_work = Some(work.clone());
+        let data = self.data.clone();
+        let waker = self.waker.clone();
+        let wake = move || {
+            if let Some(w) = &waker {
+                w();
+            }
+        };
         std::thread::spawn(move || {
-            let data = crate::extras::data();
             for e in wanted {
                 work.lock().unwrap().current = Some(e);
+                wake();
                 let w = work.clone();
                 let r = crate::extras::set_up(&data, e, &kind, &crate::extras::download, &mut |now| {
-                    let mut w = w.lock().unwrap();
-                    w.done = (w.done + 1).min(w.total);
-                    w.now = now;
+                    {
+                        let mut w = w.lock().unwrap();
+                        w.done = (w.done + 1).min(w.total);
+                        w.now = now;
+                    }
+                    wake();
                 });
                 let mut w = work.lock().unwrap();
                 w.results.push((e, r));
                 w.current = None;
             }
-            let mut w = work.lock().unwrap();
-            w.done = w.total;
-            w.finished = true;
+            {
+                let mut w = work.lock().unwrap();
+                w.done = w.total;
+                w.finished = true;
+            }
+            wake();
         });
     }
 
@@ -709,7 +879,7 @@ impl App {
     fn update_note_marker(&mut self) {
         let text = Style::default().fg(self.note_colors().1);
         let mut marker = Vec::new();
-        match self.mascot.as_ref().and_then(|m| m.frame("idle", Duration::ZERO).map(|f| (f, m.cols))) {
+        match self.mascot.as_ref().and_then(|m| m.frame("idle", Duration::ZERO, false).map(|f| (f, m.cols))) {
             Some(((span, _), cols)) => marker.push(Atom { sym: span.content.to_string(), w: cols, style: span.style, src: None, target: None }),
             None => marker.push(Atom::deco(&self.agent.as_ref().map_or("•".to_string(), |a| a.profile.glyph.clone()), text)),
         }
@@ -727,7 +897,7 @@ impl App {
             return;
         }
         self.save_now();
-        let changed = self.new_changes();
+        let changed = if self.linked() { self.new_changes() } else { None };
         let msg = request_message(&self.name(), ask.place, changed, &request);
         self.popup = None;
         self.send(msg);
@@ -783,26 +953,14 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
-            KeyCode::Esc => {
-                let (cursor, anchor, top) = f.origin;
-                self.find = None;
-                self.find_shown = None;
-                self.doc.cursor = cursor;
-                self.doc.anchor = anchor;
-                self.top = top;
-            }
-            KeyCode::Char('c') if ctrl => {
-                self.find = None;
-                self.find_key(KeyEvent::from(KeyCode::Esc));
-            }
+            KeyCode::Esc => self.cancel_find(),
+            KeyCode::Char('c') if ctrl => self.cancel_find(),
             KeyCode::Enter if shift => self.update_find(Some(false)),
             KeyCode::Enter => {
                 let f = self.find.take().unwrap();
                 self.last_search = f.field.text().to_string();
-                if let Some((a, b)) = f.current {
-                    self.doc.anchor = Some(a);
-                    self.doc.cursor = b;
-                    self.find_shown = Some(self.doc.version);
+                if let Some(m) = f.current {
+                    self.select_match(m);
                 }
             }
             KeyCode::Down | KeyCode::F(3) if !shift => self.update_find(Some(true)),
@@ -827,12 +985,31 @@ impl App {
         } else {
             matches.iter().rev().find(|m| m.0 < c).or(matches.last())
         };
-        if let Some(&(a, b)) = m {
-            self.doc.anchor = Some(a);
-            self.doc.cursor = b;
-            self.find_shown = Some(self.doc.version);
+        if let Some(&m) = m {
+            self.select_match(m);
             self.follow = true;
         }
+    }
+
+    /// Esc or Ctrl+C in the find box: it closes, and the cursor, the
+    /// selection and the view go back to where they were when it opened,
+    /// within the draft as it is now
+    fn cancel_find(&mut self) {
+        let Some(f) = self.find.take() else { return };
+        let (cursor, anchor, top) = f.origin;
+        self.find_shown = None;
+        self.doc.cursor = self.doc.clamp(cursor);
+        self.doc.anchor = anchor.map(|a| self.doc.clamp(a));
+        self.top = top;
+    }
+
+    /// A match selected, its matches left highlighted; a selection takes a
+    /// ⟦note⟧ whole or not at all
+    fn select_match(&mut self, (a, b): (Pos, Pos)) {
+        self.doc.anchor = Some(self.doc.clamp(a));
+        self.doc.cursor = self.doc.clamp(b);
+        self.doc.keep_notes_whole();
+        self.find_shown = Some(self.doc.version);
     }
 
     /// The matches to highlight, and the current one
@@ -851,6 +1028,14 @@ impl App {
             self.an = analyze_as(&self.doc.lines, self.dialect());
             self.highlighter.apply(&mut self.an, &self.doc.lines);
             self.check_meta();
+            // a sideways scroll is kept by its block's first line: one no
+            // longer starting a block is dropped
+            let an = &self.an;
+            let kept = self.hscroll.len();
+            self.hscroll.retain(|&b, _| an.lines.get(b).is_some_and(|i| i.block == Some(b)));
+            if self.hscroll.len() != kept {
+                self.hscroll_version += 1;
+            }
             self.an_version = self.doc.version;
             if self.running && self.logo_shown().is_none() {
                 self.load_logo();
@@ -893,8 +1078,10 @@ impl App {
         }
     }
 
-    /// Every line's rows as they show now
-    fn rows(&self) -> Rc<Vec<Vec<Row>>> {
+    /// Every line's rows as they show now, the draft analysed first if it
+    /// changed since
+    fn rows(&mut self) -> Rc<Vec<Vec<Row>>> {
+        self.refresh();
         let key = LayoutKey {
             version: self.doc.version,
             width: self.width,
@@ -905,7 +1092,7 @@ impl App {
             marker: self.marker_version,
         };
         if let Some((k, rows)) = self.layout.borrow().as_ref() {
-            if *k == key && self.an_version == self.doc.version {
+            if *k == key {
                 return rows.clone();
             }
         }
@@ -914,8 +1101,16 @@ impl App {
         rows
     }
 
-    fn lay_out(&self) -> Vec<Vec<Row>> {
+    /// Each block's sideways scroll within its widest line, which the text
+    /// or the width may have narrowed since it was set
+    fn clamped_hscroll(&self) -> HashMap<usize, usize> {
         let ctx = self.ctx();
+        self.hscroll.iter().map(|(&b, &off)| (b, off.min(block_width(&ctx, b).saturating_sub(self.width)))).collect()
+    }
+
+    fn lay_out(&self) -> Vec<Vec<Row>> {
+        let hscroll = self.clamped_hscroll();
+        let ctx = Ctx { hscroll: &hscroll, ..self.ctx() };
         let raw_line = self.raw_line();
         let mut tables: HashMap<usize, Vec<Row>> = HashMap::new();
         if !self.raw_mode {
@@ -938,6 +1133,8 @@ impl App {
 
     // ── scrolling ─────────────────────────────────────────────────────────
 
+    /// The view's first row kept within the draft's rows: the draft may have
+    /// got shorter since the last frame
     fn clamp_top(&mut self, rows: &[Vec<Row>]) {
         let (l, o) = self.top;
         let l = l.min(rows.len() - 1);
@@ -945,6 +1142,7 @@ impl App {
     }
 
     fn scroll(&mut self, rows: &[Vec<Row>], down: bool, n: usize) {
+        self.clamp_top(rows);
         for _ in 0..n {
             let (l, o) = self.top;
             if down {
@@ -996,6 +1194,7 @@ impl App {
 
     /// Scrolls a code block sideways, within its widest line
     fn set_hscroll(&mut self, block: usize, off: usize) {
+        self.refresh();
         let total = block_width(&self.ctx(), block);
         let off = off.min(total.saturating_sub(self.width));
         if self.hscroll.get(&block).copied().unwrap_or(0) != off {
@@ -1006,6 +1205,7 @@ impl App {
 
     /// The cursor's code block scrolled so the cursor is in view
     fn hscroll_to_cursor(&mut self) {
+        self.refresh();
         let c = self.doc.cursor;
         let Some(block) = self.an.lines.get(c.line).and_then(|i| i.block) else { return };
         if self.an.lines[c.line].kind != crate::md::Kind::Code {
@@ -1031,6 +1231,7 @@ impl App {
         };
         g.last = now;
         if sideways {
+            self.refresh();
             if let Some(b) = self.block_at(row) {
                 g.block = Some(b);
             }
@@ -1389,6 +1590,7 @@ impl App {
                     });
                 }
             }
+            boxes::backdrop(f.buffer_mut(), area, self.colors);
             boxes::draw_at(f.buffer_mut(), content, Place::Center, &look, None, &lines, 30, Some(72), None);
             return;
         }
@@ -1438,16 +1640,17 @@ impl App {
             let width = (boxes::max_width(content) - 4).min(44.max(unicode_width::UnicodeWidthStr::width(ask.field.text()) + 4));
             let (lines, at) = ask.field.lines(width, text);
             let place = ask.place.as_ref().map(|(p, _)| p.trim_start_matches("lines ").trim_start_matches("line ").to_string());
-            let mascot = self.mascot_frame("ask", "idle");
+            let mascot = self.mascot_frame("ask", "idle", false);
             let (x, y, _) = boxes::draw(f.buffer_mut(), content, &profile, place.as_deref(), &lines, width, mascot);
             let cursor = self.ask.as_mut().unwrap().field.placed(x, y, at);
             self.show_cursor(f, cursor);
             return;
         }
-        if let Some((lines, _, state)) = self.popup.clone() {
+        if let Some((lines, until, state)) = self.popup.clone() {
             let lines: Vec<Line> = lines.iter().map(|l| Line::from(Span::styled(l.clone(), text))).collect();
             let key = format!("popup {state} {}", lines.len());
-            let mascot = self.mascot_frame(&key, state);
+            // a box kept until the next key plays its mascot once
+            let mascot = self.mascot_frame(&key, state, until.is_none());
             boxes::draw(f.buffer_mut(), content, &profile, None, &lines, 20, mascot);
         } else if let Some(start) = self.agent.as_ref().filter(|a| a.working()).map(|a| a.work_start) {
             let secs = start.elapsed().as_secs();
@@ -1456,7 +1659,7 @@ impl App {
                 Span::styled(profile.glyph.clone(), Style::default().fg(profile.border)),
                 Span::styled(format!(" {} ({time})", profile.working), text),
             ]);
-            let mascot = self.mascot_frame("working", "working");
+            let mascot = self.mascot_frame("working", "working", false);
             boxes::draw(f.buffer_mut(), content, &profile, None, &[line], 20, mascot);
         } else {
             self.box_shown.0.clear();
@@ -1479,8 +1682,9 @@ impl App {
 
     // ── input ─────────────────────────────────────────────────────────────
 
+    /// An input event. The draft is analysed again only once something reads
+    /// the analysis, so a batch of keys costs one analysis, not one per key.
     fn handle(&mut self, ev: Event) {
-        self.refresh();
         let before = self.doc.version;
         match ev {
             Event::Key(k) => self.key(k),
@@ -1510,14 +1714,24 @@ impl App {
     }
 
     fn vertical(&mut self, down: bool, select: bool) {
-        let rows = self.rows();
         let c = self.doc.cursor;
-        let (ri, x) = cursor_xy(&rows[c.line], c.col);
+        // the cursor's line shows raw (unless a click pins another): its rows
+        // alone, rather than the whole draft laid out at every step of a
+        // held arrow key
+        let cur = if self.raw_line() == c.line {
+            self.refresh();
+            let hscroll = self.clamped_hscroll();
+            line_rows(&Ctx { hscroll: &hscroll, ..self.ctx() }, c.line, true)
+        } else {
+            self.rows()[c.line].clone()
+        };
+        let (ri, x) = cursor_xy(&cur, c.col);
         let gx = *self.goal_x.get_or_insert(x);
-        let ctx = self.ctx();
+        let hscroll = self.clamped_hscroll();
+        let ctx = Ctx { hscroll: &hscroll, ..self.ctx() };
         let target = if !down {
             if ri > 0 {
-                Some(Pos::new(c.line, hit(&rows[c.line], ri - 1, gx, self.doc.lines[c.line].len())))
+                Some(Pos::new(c.line, hit(&cur, ri - 1, gx, self.doc.lines[c.line].len())))
             } else if c.line > 0 {
                 // the line above shows raw once the cursor is on it
                 let l = c.line - 1;
@@ -1526,8 +1740,8 @@ impl App {
             } else {
                 Some(Pos::new(0, 0))
             }
-        } else if ri + 1 < rows[c.line].len() && rows[c.line][ri + 1].atoms.iter().any(|a| a.src.is_some()) {
-            Some(Pos::new(c.line, hit(&rows[c.line], ri + 1, gx, self.doc.lines[c.line].len())))
+        } else if ri + 1 < cur.len() && cur[ri + 1].atoms.iter().any(|a| a.src.is_some()) {
+            Some(Pos::new(c.line, hit(&cur, ri + 1, gx, self.doc.lines[c.line].len())))
         } else if c.line + 1 < self.doc.lines.len() {
             let l = c.line + 1;
             let r = line_rows(&ctx, l, true);
@@ -1541,15 +1755,27 @@ impl App {
         self.goal_x = Some(gx);
     }
 
+    /// PageUp / PageDown: the view moves a page less two rows and the cursor
+    /// as far, keeping its row in the view (the middle row when it was out
+    /// of view). Where the view can't move a whole page, at the draft's
+    /// start or end, the cursor moves the rest.
     fn page(&mut self, down: bool) {
         let rows = self.rows();
-        let h = self.height.saturating_sub(2).max(1);
-        self.scroll(&rows, down, h);
-        let rows = self.rows();
-        let y = self.screen.len().min(self.height) / 2;
-        if let Some(p) = self.pos_at_row(&rows, y, 0) {
-            self.move_to(p, false);
-        }
+        self.clamp_top(&rows);
+        let page = self.height.saturating_sub(2).max(1);
+        let c = self.doc.cursor;
+        let (ri, x) = cursor_xy(&rows[c.line], c.col);
+        let gx = *self.goal_x.get_or_insert(x);
+        let top = row_index(&rows, self.top);
+        let at = row_index(&rows, (c.line, ri));
+        let y = if at >= top && at < top + self.height { at - top } else { self.height / 2 };
+        self.scroll(&rows, down, page);
+        let new_top = row_index(&rows, self.top);
+        let rest = page.saturating_sub(new_top.abs_diff(top));
+        let target = if down { new_top + y + rest } else { (new_top + y).saturating_sub(rest) };
+        let (l, r) = row_at(&rows, target);
+        self.move_to(Pos::new(l, hit(&rows[l], r, gx, self.doc.lines[l].len())), false);
+        self.goal_x = Some(gx);
     }
 
     fn key(&mut self, k: KeyEvent) {
@@ -1560,7 +1786,7 @@ impl App {
         let ctrl = m.contains(KeyModifiers::CONTROL);
         let cmd = ctrl || m.contains(KeyModifiers::SUPER);
         let shift = m.contains(KeyModifiers::SHIFT);
-        let keep_goal = matches!(k.code, KeyCode::Up | KeyCode::Down);
+        let keep_goal = matches!(k.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown);
         if self.help {
             self.help = false;
             return;
@@ -1591,8 +1817,10 @@ impl App {
         match k.code {
             KeyCode::Char('q') if ctrl => self.quit = true,
             KeyCode::Char('s') if cmd => {
-                self.save_now();
-                if self.agent.is_some() {
+                if !self.save_now() {
+                    let why = self.save_error.clone().unwrap_or_default();
+                    self.toast(&format!("Couldn't save: {why}"));
+                } else if self.agent.is_some() {
                     let msg = self.saved_message();
                     self.send(msg);
                 } else {
@@ -1637,8 +1865,10 @@ impl App {
 
     fn pos_at_row(&self, rows: &[Vec<Row>], y: usize, x: usize) -> Option<Pos> {
         let &(l, ri) = self.screen.get(y).or(self.screen.last())?;
-        let ri = ri.min(rows[l].len() - 1);
-        Some(Pos::new(l, hit(&rows[l], ri, x, self.doc.lines[l].len())))
+        // the screen is the last frame's: the draft may have got shorter
+        let row = rows.get(l)?;
+        let ri = ri.min(row.len() - 1);
+        Some(Pos::new(l, hit(row, ri, x, self.doc.lines[l].len())))
     }
 
     fn pos_at(&self, rows: &[Vec<Row>], col: u16, row: u16) -> Option<Pos> {
@@ -1651,6 +1881,10 @@ impl App {
     }
 
     fn mouse(&mut self, m: MouseEvent) {
+        // a box the keys go to takes the mouse from the draft too
+        if self.extras.is_some() || self.update.is_some() {
+            return;
+        }
         // Shift+wheel scrolls sideways
         let m = match m.kind {
             MouseEventKind::ScrollDown if m.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -1793,38 +2027,151 @@ impl App {
     }
 
     /// Takes in what changed on disk: as it is when the draft has no unsaved
-    /// edits, merged with them when it has
+    /// edits, merged with them when it has, the user's side kept where the
+    /// two overlap
     fn poll_disk(&mut self) {
         let Ok(disk) = fs::read_to_string(&self.path) else { return };
         let disk = disk.replace("\r\n", "\n");
         if disk == self.base {
             return;
         }
-        // a change the editor didn't write is the agent's: it knows the
-        // text it wrote
-        self.agent_seen = disk.clone();
+        // a change the editor didn't write is the agent's, and it knows the
+        // lines it wrote, but not the user's edits elsewhere it hasn't been
+        // told of
+        self.agent_seen = changes::merge(&self.base, &disk, &self.agent_seen).0;
+        for t in self.told.iter_mut() {
+            t.text = changes::merge(&self.base, &disk, &t.text).0;
+        }
         if self.doc.version == self.synced {
-            self.doc.replace_text(&disk);
+            self.take_text(&disk);
             self.synced = self.doc.version;
         } else {
-            match diffy::merge(&self.base, &self.doc.text(), &disk) {
-                Ok(merged) => self.doc.replace_text(&merged),
-                Err(_) => self.toast("Your edit and the agent's overlap: yours kept"),
+            let (merged, overlap) = changes::merge(&self.base, &self.doc.text(), &disk);
+            self.take_text(&merged);
+            if overlap {
+                self.toast("Your edit and the agent's overlap: yours kept there");
             }
         }
         self.base = disk;
     }
 
-    fn save_now(&mut self) {
-        if self.doc.version == self.synced {
+    /// Puts a reloaded or merged text in, the view's first line, the find
+    /// box's places and the sideways scrolls kept on their text like the
+    /// cursor
+    fn take_text(&mut self, text: &str) {
+        let map = self.doc.replace_text_mapped(text);
+        let last = self.doc.lines.len() - 1;
+        let view = |(l, o): (usize, usize)| {
+            let (line, same) = map.line(l);
+            if same && line <= last { (line, o) } else { (line.min(last), 0) }
+        };
+        self.top = view(self.top);
+        if let Some(f) = self.find.as_mut() {
+            let doc = &self.doc;
+            let (cursor, anchor, top) = f.origin;
+            f.origin = (doc.clamp(map.pos(cursor)), anchor.map(|a| doc.clamp(map.pos(a))), view(top));
+            // the current match stays while its text is there, else the next
+            // one after where it was takes over
+            let matches = doc.find_all(f.field.text());
+            let i = f.current.map(|(a, b)| (doc.clamp(map.pos(a)), doc.clamp(map.pos(b)))).and_then(|m| {
+                let after = matches.iter().position(|x| x.0 >= m.0).or((!matches.is_empty()).then_some(0));
+                matches.iter().position(|x| *x == m).or(after)
+            });
+            f.current = i.map(|i| matches[i]);
+            f.count = i.map_or((0, 0), |i| (i + 1, matches.len()));
+        }
+        if !self.hscroll.is_empty() {
+            let moved: HashMap<usize, usize> = self.hscroll.iter().map(|(&b, &off)| (map.line(b).0, off)).collect();
+            if moved != self.hscroll {
+                self.hscroll = moved;
+                self.hscroll_version += 1;
+            }
+        }
+    }
+
+    /// Takes in a change on disk the editor hasn't read yet, once the
+    /// draft's size and time have held still, before writing over it
+    fn take_in_disk(&mut self) {
+        let mut stat = disk_stat(&self.path);
+        if stat == self.disk_stat {
             return;
         }
-        self.poll_disk();
-        let text = self.doc.text();
-        if fs::write(&self.path, &text).is_ok() {
-            self.base = text;
-            self.synced = self.doc.version;
+        let mut since = match self.disk_settle {
+            Some((s, at)) if s == stat => at,
+            _ => Instant::now(),
+        };
+        let give_up = Instant::now() + 10 * DISK_SETTLE;
+        while since.elapsed() < DISK_SETTLE && Instant::now() < give_up {
+            thread::sleep(Duration::from_millis(5));
+            let now = disk_stat(&self.path);
+            if now != stat {
+                stat = now;
+                since = Instant::now();
+            }
         }
+        self.disk_stat = stat;
+        self.disk_settle = None;
+        self.poll_disk();
+    }
+
+    /// Writes the unsaved edits; false when that failed. A failure is told
+    /// once, and autosave tries again after SAVE_RETRY.
+    fn save_now(&mut self) -> bool {
+        if self.doc.version == self.synced {
+            return true;
+        }
+        self.take_in_disk();
+        let text = self.doc.text();
+        match write_draft(&self.path, &text) {
+            Ok(stat) => {
+                self.base = text;
+                self.synced = self.doc.version;
+                // the editor's own write isn't read back
+                self.disk_stat = stat;
+                self.save_retry = None;
+                self.save_error = None;
+                true
+            }
+            Err(e) => {
+                let why = e.to_string();
+                let why = why.split(" (os error").next().unwrap_or_default().to_string();
+                if self.save_error.as_deref() != Some(why.as_str()) {
+                    self.toast(&format!("Couldn't save: {why}"));
+                }
+                self.save_error = Some(why);
+                self.save_retry = Some(Instant::now() + SAVE_RETRY);
+                false
+            }
+        }
+    }
+
+    /// Reads the draft once a change to its size or time has held still for
+    /// DISK_SETTLE, so a write under way isn't read half done
+    fn check_disk(&mut self) {
+        let stat = disk_stat(&self.path);
+        if stat == self.disk_stat {
+            self.disk_settle = None;
+            return;
+        }
+        match self.disk_settle {
+            Some((s, at)) if s == stat => {
+                if at.elapsed() >= DISK_SETTLE {
+                    self.disk_settle = None;
+                    self.disk_stat = stat;
+                    self.poll_disk();
+                }
+            }
+            _ => self.disk_settle = Some((stat, Instant::now())),
+        }
+    }
+
+    /// When autosave is next due
+    fn autosave_at(&self) -> Option<Instant> {
+        if self.doc.version == self.synced {
+            return None;
+        }
+        let at = self.last_edit + AUTOSAVE;
+        Some(self.save_retry.map_or(at, |t| t.max(at)))
     }
 
     /// The wheel steps read since the last frame, applied at once
@@ -1838,7 +2185,7 @@ impl App {
     }
 
     fn tick(&mut self) {
-        if self.doc.version != self.synced && self.last_edit.elapsed() >= AUTOSAVE {
+        if self.autosave_at().is_some_and(|t| Instant::now() >= t) && self.disk_settle.is_none() {
             self.save_now();
         }
         if self.popup.as_ref().is_some_and(|(_, until, _)| until.is_some_and(|t| Instant::now() >= t)) {
@@ -1849,11 +2196,7 @@ impl App {
         if self.disk_changed || self.disk_checked.elapsed() >= DISK_CHECK {
             self.disk_changed = false;
             self.disk_checked = Instant::now();
-            let stat = fs::metadata(&self.path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
-            if stat != self.disk_stat {
-                self.disk_stat = stat;
-                self.poll_disk();
-            }
+            self.check_disk();
             self.poll_reply();
             if self.running {
                 self.check_version();
@@ -1861,6 +2204,9 @@ impl App {
         }
         if self.agent.as_ref().is_some_and(|a| a.kind != self.mascot_kind) && !self.mascot_kind.is_empty() {
             self.load_mascot();
+        }
+        if self.disk_settle.is_some_and(|(_, at)| at.elapsed() >= DISK_SETTLE) {
+            self.check_disk();
         }
         if self.running {
             self.offer_extras();
@@ -1870,6 +2216,7 @@ impl App {
         if let Some(a) = self.agent.as_mut() {
             a.poll();
             let notices: Vec<_> = a.notices.drain(..).collect();
+            self.take_sent();
             for n in notices {
                 self.notice(&n.text, n.secs);
                 if let Some(p) = self.popup.as_mut() {
@@ -1879,34 +2226,52 @@ impl App {
         }
     }
 
-    /// A new reply from the agent shows for 12 s
+    /// A new reply from the agent shows for 12 s, once the request box is
+    /// closed. The agent has then seen the draft as the newest message that
+    /// reached it before the reply was written told it: one turn can answer
+    /// several messages with one reply.
     fn poll_reply(&mut self) {
-        if self.agent.is_none() {
+        let Some(a) = self.agent.as_mut() else { return };
+        if self.ask.is_some() {
             return;
         }
-        let m = mtime(&reply_path(&self.path));
-        if m != self.reply_mtime {
-            self.reply_mtime = m;
-            if m.is_some() && self.ask.is_none() {
-                self.show_reply(Some(12));
-            }
+        // a delivery the agent's queue already has news of counts
+        a.poll();
+        self.take_sent();
+        let path = reply_path(&self.path);
+        let m = mtime(&path);
+        if m == self.reply_mtime {
+            return;
         }
+        // an empty file is a reply still being written, or none: looked at
+        // again on the next check
+        if m.is_some() && fs::read_to_string(&path).map_or(true, |t| t.trim().is_empty()) {
+            return;
+        }
+        self.reply_mtime = m;
+        let Some(m) = m else { return };
+        while let Some(t) = self.told.front().filter(|t| t.delivered.is_some_and(|d| d <= m)) {
+            self.agent_seen = t.text.clone();
+            self.told.pop_front();
+        }
+        self.show_reply(Some(12));
     }
 
     /// What the screen shows besides the text, to redraw only when it
     /// changes: a redraw moves the cursor, which restarts its blink
-    fn shown_state(&self) -> (u64, u64, bool, bool, String, bool) {
+    fn shown_state(&self) -> (u64, u64, bool, bool, String, bool, bool) {
         let agent = self.agent.as_ref().map(|a| format!("{}{}", a.kind, a.status)).unwrap_or_default();
         let working = self.agent.as_ref().is_some_and(|a| a.working());
-        (self.doc.version, self.synced, self.popup.is_some(), self.toast.is_some(), agent, working)
+        (self.doc.version, self.synced, self.popup.is_some(), self.toast.is_some(), agent, working, self.extras.is_some())
     }
 
     /// Something on screen counts time: the working line's seconds, a
-    /// notice or reply about to close
+    /// notice or reply about to close, a mascot's next frame due. A mascot
+    /// frame past due must redraw: only a frame sets the next one, and a
+    /// deadline left in the past wakes the loop at once, again and again.
     fn timed(&self) -> bool {
         self.popup.is_some()
-            || matches!(self.update, Some(Update::Downloading { .. }))
-            || self.extras_work.is_some()
+            || self.mascot_next.is_some_and(|t| Instant::now() >= t)
             || self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(5))
             || self.agent.as_ref().is_some_and(|a| a.working())
     }
@@ -1918,8 +2283,11 @@ impl App {
         let now = Instant::now();
         let mut d = self.disk_checked + DISK_CHECK;
         let mut at = |t: Instant| d = d.min(t);
-        if self.doc.version != self.synced {
-            at(self.last_edit + AUTOSAVE);
+        if let Some(t) = self.autosave_at() {
+            at(t);
+        }
+        if let Some((_, since)) = self.disk_settle {
+            at(since + DISK_SETTLE);
         }
         if let Some((_, Some(until), _)) = &self.popup {
             at(*until);
@@ -1942,14 +2310,8 @@ impl App {
                 at(t);
             }
         }
-        if self.extras_work.is_some() {
-            at(now + Duration::from_millis(100));
-        }
         if let Some(t) = self.extras.as_ref().and_then(|o| o.closes) {
             at(t);
-        }
-        if matches!(self.update, Some(Update::Downloading { .. })) {
-            at(now + Duration::from_millis(100));
         }
         d
     }
@@ -1988,7 +2350,13 @@ impl App {
             });
         }
         let _watcher = self.watch_files(tx.clone());
-        crate::extras::migrate(&crate::extras::data());
+        {
+            let tx = tx.clone();
+            self.waker = Some(Arc::new(move || {
+                let _ = tx.send(Wake::Work);
+            }));
+        }
+        crate::extras::migrate(&self.data);
         self.load_logo();
         self.load_mascot();
         self.running = true;
@@ -2046,6 +2414,7 @@ impl App {
                     }
                     Wake::Disk => self.disk_changed = true,
                     Wake::Agent => {}
+                    Wake::Work => dirty = true,
                 }
             }
             self.apply_scroll();
@@ -2057,21 +2426,49 @@ impl App {
     }
 }
 
+/// How many rows of the draft come before a line's row
+fn row_index(rows: &[Vec<Row>], (l, o): (usize, usize)) -> usize {
+    rows[..l].iter().map(Vec::len).sum::<usize>() + o
+}
+
+/// The row this many rows from the draft's start, as its line and row
+/// within it; the last row past the end
+fn row_at(rows: &[Vec<Row>], mut n: usize) -> (usize, usize) {
+    for (l, r) in rows.iter().enumerate() {
+        if n < r.len() {
+            return (l, n);
+        }
+        n -= r.len();
+    }
+    let l = rows.len() - 1;
+    (l, rows[l].len() - 1)
+}
+
 /// The keybinds popup's rows
 fn help_lines(agent: &str) -> Vec<(String, String)> {
+    keybinds(agent, cfg!(target_os = "macos"))
+}
+
+/// The keybinds on macOS, or elsewhere: Ctrl for Cmd, Alt for Option
+fn keybinds(agent: &str, mac: bool) -> Vec<(String, String)> {
+    let pick = |m: &'static str, other: &'static str| if mac { m } else { other };
     [
         ("Ctrl+Enter", format!("ask {agent} about the selection, or a note on the draft")),
         ("Ctrl+Shift+Enter", format!("a ⟦note⟧ to {agent}, around the selection")),
-        ("Cmd+S", format!("save and tell {agent}")),
+        (pick("Cmd+S", "Ctrl+S"), format!("save and tell {agent}")),
         ("Ctrl+R", format!("{agent}'s last reply")),
         ("Ctrl+T", "rich / text".to_string()),
         ("Ctrl+F", "find; F3 / Shift+F3 the next and previous".to_string()),
-        ("Cmd+Z / Cmd+Shift+Z", format!("undo / redo, {agent}'s edits too")),
-        ("Cmd+C / X / V", "copy / cut / paste".to_string()),
-        ("Cmd+A", "select all".to_string()),
-        ("Option+← →", "a word left / right (Shift: select)".to_string()),
-        ("Cmd+← → ↑ ↓", "line start / end, draft start / end".to_string()),
-        ("Option / Cmd+Backspace", "delete a word / to the line start".to_string()),
+        (pick("Cmd+Z / Cmd+Shift+Z", "Ctrl+Z / Ctrl+Y"), format!("undo / redo, {agent}'s edits too")),
+        (pick("Cmd+C / X / V", "Ctrl+C / X / V"), "copy / cut / paste".to_string()),
+        (pick("Cmd+A", "Ctrl+A"), "select all".to_string()),
+        (pick("Option+← →", "Ctrl / Alt+← →"), "a word left / right (Shift: select)".to_string()),
+        if mac {
+            ("Cmd+← → ↑ ↓", "line start / end, draft start / end".to_string())
+        } else {
+            ("Home / End", "line start / end; with Ctrl, draft start / end".to_string())
+        },
+        (pick("Option / Cmd+Backspace", "Ctrl+Backspace / Ctrl+U"), "delete a word / to the line start".to_string()),
         ("Ctrl+Q", "quit".to_string()),
     ]
     .into_iter()
@@ -2111,6 +2508,8 @@ mod tests {
             let path = std::env::temp_dir().join(format!("draft-editor-test-{}-{n}.md", std::process::id()));
             fs::write(&path, text).unwrap();
             let mut h = Harness { app: App::new(path.clone(), text), term: Terminal::new(TestBackend::new(w, h)).unwrap(), path };
+            // never the user's own data folder
+            h.app.data = std::env::temp_dir().join(format!("draft-editor-test-data-{}-{n}", std::process::id()));
             h.frame();
             h
         }
@@ -2169,6 +2568,51 @@ mod tests {
     impl Drop for Harness {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.path);
+            let _ = fs::remove_file(reply_path(&self.path));
+            let _ = fs::remove_file(self.diff_path());
+        }
+    }
+
+    impl Harness {
+        /// Links the draft to an agent in the tests' stand-in herdr
+        fn link(&mut self) {
+            self.app.agent = Some(Agent::with("w1:p1".into(), "claude".into(), crate::herdr::tests::fake().0));
+        }
+
+        fn diff_path(&self) -> PathBuf {
+            self.path.with_file_name(format!(".{}.diff", self.app.name()))
+        }
+
+        /// Links the draft to an agent the tests' stand-in herdr has in its
+        /// pane, idle so messages reach it; herdr's folder, to change the
+        /// agent in
+        fn link_live(&mut self) -> PathBuf {
+            let (herdr, dir) = crate::herdr::tests::fake();
+            fs::write(dir.join("agent"), "claude idle\n").unwrap();
+            self.app.agent = Some(Agent::with("w1:p1".into(), "claude".into(), herdr));
+            dir
+        }
+
+        /// Cmd+S's message sent, once it reached the agent or was dropped
+        fn save(&mut self) -> String {
+            let msg = self.app.saved_message();
+            self.app.send(msg.clone());
+            let start = Instant::now();
+            while self.app.told.iter().any(|t| t.delivered.is_none()) {
+                assert!(start.elapsed() < Duration::from_secs(10), "the message's send never ended");
+                thread::sleep(Duration::from_millis(5));
+                self.app.agent.as_mut().unwrap().poll();
+                self.app.take_sent();
+            }
+            msg
+        }
+
+        /// The agent replies, after what reached it so far
+        fn reply(&mut self, text: &str) {
+            let path = reply_path(&self.path);
+            fs::write(&path, text).unwrap();
+            fs::File::options().write(true).open(&path).unwrap().set_modified(SystemTime::now()).unwrap();
+            self.app.poll_reply();
         }
     }
 
@@ -2235,6 +2679,31 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_keeps_the_cursor_and_the_view_on_their_text() {
+        let text = numbered(40);
+        let mut h = Harness::new(&text, 40, 10);
+        h.wheel(true, 15);
+        let (top, _) = h.app.top;
+        assert!(top > 0);
+        h.app.doc.cursor = Pos::new(19, 2);
+        // the agent adds lines above both
+        fs::write(&h.path, format!("new a\nnew b\nnew c\n{text}")).unwrap();
+        h.app.poll_disk();
+        assert_eq!(h.app.doc.cursor, Pos::new(22, 2));
+        assert_eq!(h.app.top, (top + 3, 0));
+        h.typ("Z");
+        assert_eq!(h.app.doc.lines[22], "liZne 20", "typing lands in the line the cursor was in");
+        // and removes some, with unsaved typing merged
+        let disk = fs::read_to_string(&h.path).unwrap();
+        let fewer: Vec<&str> = disk.lines().skip(5).collect();
+        fs::write(&h.path, fewer.join("\n")).unwrap();
+        h.app.poll_disk();
+        assert_eq!(h.app.doc.lines[h.app.doc.cursor.line], "liZne 20");
+        assert_eq!(h.app.doc.cursor.col, 3);
+        assert_eq!(h.app.top, (top - 2, 0));
+    }
+
+    #[test]
     fn requests_are_worded_as_the_skill_expects() {
         assert_eq!(
             request_message("slack #x (gist)", Some(("line 3:5-12".into(), "a quote".into())), None, "shorter?"),
@@ -2250,23 +2719,237 @@ mod tests {
     #[test]
     fn a_save_tells_the_agent_only_what_changed_since_its_last_look() {
         let mut h = Harness::new("one\ntwo\nthree\n", 40, 10);
+        h.link_live();
         h.typ("X");
         let name = h.app.name();
-        let diff_path = h.path.with_file_name(format!(".{name}.diff"));
-        let msg = h.app.saved_message();
+        let diff_path = h.diff_path();
+        let msg = h.save();
         assert_eq!(msg, format!("[draft] saved \"{name}\": lines 1 changed (diff in .{name}.diff)"));
         let diff = fs::read_to_string(&diff_path).unwrap();
         assert!(diff.contains("-one\n+Xone\n"), "{diff}");
-        assert_eq!(h.app.saved_message(), format!("[draft] saved \"{name}\": no changes since your last look"));
+        h.reply("Looks good");
+        assert_eq!(h.save(), format!("[draft] saved \"{name}\": no changes since your last look"));
+        h.reply("Still good");
         // the agent's own edit is what it has seen: the next diff starts there
         fs::write(&h.path, "Xone\ntwo (agent)\nthree\n").unwrap();
         h.app.poll_disk();
         h.typ("Y");
-        h.app.saved_message();
+        h.save();
         let diff = fs::read_to_string(&diff_path).unwrap();
         assert!(diff.contains("-Xone\n+XYone\n"), "{diff}");
         assert!(!diff.contains("-two") && !diff.contains("+two"), "the agent's own change isn't sent back: {diff}");
         let _ = fs::remove_file(diff_path);
+    }
+
+    #[test]
+    fn messages_the_agent_hasnt_replied_to_stay_in_the_diff() {
+        let mut h = Harness::new("one\ntwo\nthree\n", 40, 10);
+        let herdr = h.link_live();
+        h.typ("X");
+        h.save();
+        h.app.doc.move_to(Pos::new(2, 0), false);
+        h.typ("Z");
+        let msg = h.save();
+        assert!(msg.contains("lines 1, 3 changed"), "{msg}");
+        let diff = fs::read_to_string(h.diff_path()).unwrap();
+        assert!(diff.contains("+Xone") && diff.contains("+Zthree"), "the first message's change too: {diff}");
+        // one turn answered both: its one reply covers them
+        h.reply("Fixed both");
+        assert!(h.save().ends_with("no changes since your last look"));
+        h.reply("Nothing to do");
+        h.app.doc.move_to(Pos::new(1, 0), false);
+        h.typ("Y");
+        h.save();
+        // the next one waits on a prompt in the agent's pane: not delivered
+        fs::write(herdr.join("agent"), "claude blocked\n").unwrap();
+        h.app.doc.move_to(Pos::new(2, 0), false);
+        h.typ("W");
+        let msg = h.app.saved_message();
+        h.app.send(msg);
+        h.reply("Fixed Y");
+        assert_eq!(h.app.told.len(), 1, "the reply came before the second reached the agent");
+        h.app.doc.move_to(Pos::new(0, 0), false);
+        h.typ("V");
+        let msg = h.app.saved_message();
+        assert!(msg.contains("lines 1, 3 changed"), "{msg}");
+        let diff = fs::read_to_string(h.diff_path()).unwrap();
+        assert!(diff.contains("+WZthree") && !diff.contains("+XYtwo") && !diff.contains("+Ytwo"), "{diff}");
+    }
+
+    #[test]
+    fn a_message_that_was_dropped_isnt_waited_on() {
+        let mut h = Harness::new("one\ntwo\nthree\n", 40, 10);
+        let herdr = h.link_live();
+        fs::write(herdr.join("agent"), "none\n").unwrap();
+        h.typ("X");
+        h.save();
+        assert!(h.app.told.is_empty(), "the agent never got it");
+        fs::write(herdr.join("agent"), "claude idle\n").unwrap();
+        h.app.doc.move_to(Pos::new(1, 0), false);
+        h.typ("Y");
+        let msg = h.save();
+        assert!(msg.contains("lines 1-2 changed"), "the dropped one's change goes with the next: {msg}");
+        h.reply("Fixed both");
+        h.app.doc.move_to(Pos::new(2, 0), false);
+        h.typ("Z");
+        let msg = h.save();
+        assert!(msg.contains("lines 3 changed"), "the reply answered the message that went out: {msg}");
+        let diff = fs::read_to_string(h.diff_path()).unwrap();
+        assert!(!diff.contains("+Ytwo") && !diff.contains("+Xone"), "{diff}");
+    }
+
+    #[test]
+    fn an_empty_reply_file_is_no_reply() {
+        let mut h = Harness::new("one\n", 40, 10);
+        h.link_live();
+        h.typ("X");
+        h.save();
+        h.reply("");
+        h.reply(" \n\n");
+        assert!(h.app.popup.is_none(), "nothing shown");
+        assert_eq!(h.app.told.len(), 1, "the message still waits on its reply");
+        h.reply("Done");
+        assert_eq!(h.app.popup.as_ref().map(|p| p.0.clone()), Some(vec!["Done".to_string()]));
+        assert!(h.app.told.is_empty());
+    }
+
+    #[test]
+    fn without_an_agent_a_message_moves_nothing_on() {
+        let mut h = Harness::new("one\ntwo\nthree\n", 40, 10);
+        h.typ("X");
+        h.app.saved_message();
+        h.app.ask = Some(Ask { field: Field::new("shorter?", false), place: None });
+        h.app.finish_ask(true);
+        assert!(!h.diff_path().exists(), "no diff for a message that doesn't go out");
+        h.link();
+        assert!(h.app.saved_message().contains("lines 1 changed"));
+    }
+
+    #[test]
+    fn an_agent_edit_leaves_the_users_unseen_edits_in_the_diff() {
+        let mut h = Harness::new("one\ntwo\nthree\n", 40, 10);
+        h.link();
+        h.typ("X");
+        h.app.save_now();
+        fs::write(&h.path, "Xone\ntwo\nthree (agent)\n").unwrap();
+        h.app.poll_disk();
+        let msg = h.app.saved_message();
+        assert!(msg.contains("lines 1 changed"), "{msg}");
+        let diff = fs::read_to_string(h.diff_path()).unwrap();
+        assert!(diff.contains("+Xone") && !diff.contains("agent"), "{diff}");
+    }
+
+    #[test]
+    fn an_overlap_keeps_the_users_side_and_the_rest_of_the_agents_edit() {
+        let text: String = (1..=10).map(|i| format!("l{i}\n")).collect();
+        let mut h = Harness::new(&text, 40, 14);
+        h.typ("U");
+        fs::write(&h.path, text.replace("l1\n", "l1 agent\n").replace("l10\n", "l10 agent\n")).unwrap();
+        h.app.poll_disk();
+        assert_eq!(h.app.doc.lines[0], "Ul1", "the user's side where they overlap");
+        assert_eq!(h.app.doc.lines[9], "l10 agent", "the agent's edit elsewhere taken in");
+        assert!(h.app.toast.as_ref().is_some_and(|(t, _)| t.contains("overlap")));
+        h.app.save_now();
+        assert!(fs::read_to_string(&h.path).unwrap().ends_with("l9\nl10 agent\n"));
+    }
+
+    #[test]
+    fn a_failed_autosave_is_told_once_and_tried_again_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut h = Harness::new("one\n", 40, 10);
+        fs::set_permissions(&h.path, fs::Permissions::from_mode(0o444)).unwrap();
+        h.typ("X");
+        h.app.last_edit = Instant::now() - AUTOSAVE;
+        h.app.tick();
+        assert_eq!(h.app.toast.as_ref().map(|(t, _)| t.as_str()), Some("Couldn't save: permission denied"));
+        assert!(h.app.next_deadline() > Instant::now() + Duration::from_secs(1), "no busy retrying");
+        assert_eq!(fs::read_to_string(&h.path).unwrap(), "one\n");
+        h.app.toast = None;
+        h.app.save_retry = Some(Instant::now());
+        h.app.tick();
+        assert!(h.app.toast.is_none(), "the same failure isn't told again");
+        fs::set_permissions(&h.path, fs::Permissions::from_mode(0o644)).unwrap();
+        h.app.save_retry = Some(Instant::now());
+        h.app.tick();
+        assert_eq!(fs::read_to_string(&h.path).unwrap(), "Xone\n");
+        assert!(h.app.save_retry.is_none() && h.app.save_error.is_none());
+    }
+
+    #[test]
+    fn a_save_replaces_the_draft_whole_and_isnt_read_back() {
+        let mut h = Harness::new("one\n", 40, 10);
+        h.typ("X");
+        assert!(h.app.save_now());
+        assert_eq!(fs::read_to_string(&h.path).unwrap(), "Xone\n");
+        let name = h.path.file_name().unwrap().to_str().unwrap().to_string();
+        let dir = h.path.parent().unwrap();
+        let left: Vec<_> = fs::read_dir(dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!(".{name}"))).collect();
+        assert!(left.is_empty(), "no file left beside it");
+        assert_eq!(h.app.disk_stat, disk_stat(&h.path));
+        h.app.disk_changed = true;
+        h.app.tick();
+        assert!(h.app.disk_settle.is_none(), "the editor's own write isn't read again");
+    }
+
+    #[test]
+    fn a_draft_in_a_folder_the_editor_cant_add_to_is_written_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("draft-editor-ro-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.md");
+        fs::write(&path, "one\n").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let written = write_draft(&path, "two\n");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(written.unwrap(), disk_stat(&path));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_on_disk_is_read_once_it_holds_still() {
+        let mut h = Harness::new("one\ntwo\nthree\n", 40, 10);
+        h.typ("X");
+        fs::write(&h.path, "one\ntw").unwrap();
+        h.app.disk_changed = true;
+        h.app.tick();
+        assert_eq!(h.app.doc.text(), "Xone\ntwo\nthree\n", "not read while it may still be written");
+        fs::write(&h.path, "one\ntwo\nthree (agent)\n").unwrap();
+        thread::sleep(DISK_SETTLE + Duration::from_millis(10));
+        h.app.tick();
+        assert_eq!(h.app.doc.text(), "Xone\ntwo\nthree\n", "it changed again: waits again");
+        thread::sleep(DISK_SETTLE + Duration::from_millis(10));
+        h.app.tick();
+        assert_eq!(h.app.doc.text(), "Xone\ntwo\nthree (agent)\n", "the whole write, merged with the typing");
+    }
+
+    #[test]
+    fn tick_autosaves_after_the_pause_and_takes_in_changes_on_disk() {
+        let mut h = Harness::new("one\ntwo\n", 40, 10);
+        h.typ("A");
+        h.app.tick();
+        assert_eq!(fs::read_to_string(&h.path).unwrap(), "one\ntwo\n", "not while typing");
+        h.app.last_edit = Instant::now() - AUTOSAVE;
+        h.app.tick();
+        assert_eq!(fs::read_to_string(&h.path).unwrap(), "Aone\ntwo\n", "saved after the pause");
+        fs::write(&h.path, "Aone\ntwo (agent)\n").unwrap();
+        h.app.disk_checked = Instant::now() - DISK_CHECK;
+        h.app.tick();
+        thread::sleep(DISK_SETTLE + Duration::from_millis(10));
+        h.app.tick();
+        assert_eq!(h.app.doc.lines[1], "two (agent)", "found by the disk's check, with no news from the OS");
+    }
+
+    #[test]
+    fn a_reply_while_the_request_box_is_open_shows_once_it_closes() {
+        let mut h = Harness::new("one\n", 40, 12);
+        h.link();
+        press(&mut h, KeyCode::Enter, KeyModifiers::CONTROL);
+        h.reply("Done: tightened the intro");
+        assert!(h.app.popup.is_none(), "not over the request being typed");
+        press(&mut h, KeyCode::Esc, KeyModifiers::NONE);
+        h.app.poll_reply();
+        assert_eq!(h.app.popup.as_ref().map(|p| p.0.clone()), Some(vec!["Done: tightened the intro".to_string()]));
     }
 
     #[test]
@@ -2282,6 +2965,17 @@ mod tests {
         assert!(!h.frame().join("\n").contains("› hi"));
         h.app.handle(key(KeyCode::Enter, KeyModifiers::CONTROL | KeyModifiers::SHIFT));
         assert_eq!(h.app.doc.lines[0], "⟦⟧one", "Ctrl+Shift+Enter: a note");
+    }
+
+    #[test]
+    fn the_mouse_leaves_the_draft_alone_behind_the_extras_box() {
+        let mut h = Harness::new("one two three\nfour\n", 60, 20);
+        h.frame();
+        h.app.extras = Some(Offer { items: vec![Extra::Mascot], ticked: vec![true], current: 0, closes: None });
+        let before = (h.app.doc.cursor, h.app.doc.anchor);
+        h.mouse(MouseEventKind::Down(MouseButton::Left), 8, 3);
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), 2, 4);
+        assert_eq!((h.app.doc.cursor, h.app.doc.anchor), before);
     }
 
     #[test]
@@ -2339,6 +3033,22 @@ mod tests {
         assert!(h.app.update.is_none());
         h.app.update = Some(Update::Ask { version: "9.9.9".into(), rebuild: true });
         assert!(h.frame().join("\n").contains("Build it again: cargo build --release in editor/"));
+    }
+
+    #[test]
+    fn an_update_already_installed_reopens_the_draft_at_once() {
+        let mut h = Harness::new("draft text", 90, 16);
+        let data = std::env::temp_dir().join(format!("draft-editor-app-installed-{}", std::process::id()));
+        let bin = crate::update::installed(&data, "9.9.9");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "").unwrap();
+        h.app.data = data.clone();
+        h.app.update = Some(Update::Ask { version: "9.9.9".into(), rebuild: false });
+        press(&mut h, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(h.app.update.is_none(), "no download");
+        assert_eq!(h.app.relaunch, Some(bin));
+        assert!(h.app.quit);
+        let _ = fs::remove_dir_all(data);
     }
 
     #[test]
@@ -2481,7 +3191,11 @@ mod tests {
         let mut h = Harness::new("one two three", 40, 8);
         h.app.doc.cursor = Pos::new(0, 5);
         press(&mut h, KeyCode::Char('a'), KeyModifiers::CONTROL);
-        assert_eq!(h.app.doc.cursor, Pos::new(0, 0), "Cmd+← (Ctrl+A)");
+        if cfg!(target_os = "macos") {
+            assert_eq!(h.app.doc.cursor, Pos::new(0, 0), "Cmd+← (Ctrl+A)");
+        } else {
+            assert_eq!(h.app.doc.selection(), Some((Pos::new(0, 0), Pos::new(0, 13))), "Ctrl+A selects all");
+        }
         press(&mut h, KeyCode::Char('e'), KeyModifiers::CONTROL);
         assert_eq!(h.app.doc.cursor, Pos::new(0, 13), "Cmd+→ (Ctrl+E)");
         press(&mut h, KeyCode::Char('a'), KeyModifiers::SUPER);
@@ -2501,6 +3215,15 @@ mod tests {
         press(&mut h, KeyCode::Char('a'), KeyModifiers::NONE);
         assert!(!h.frame().join("\n").contains("╭ Keybinds"), "closed");
         assert_eq!(h.app.doc.lines[0], "x", "the closing key does nothing else");
+    }
+
+    #[test]
+    fn the_keybinds_name_ctrl_and_alt_off_macos() {
+        let keys = |mac| keybinds("Agent", mac).into_iter().map(|(k, _)| k).collect::<Vec<_>>().join(" ");
+        assert!(keys(true).contains("Cmd+C / X / V") && keys(true).contains("Option"));
+        let other = keys(false);
+        assert!(!other.contains("Cmd") && !other.contains("Option"), "{other}");
+        assert!(other.contains("Ctrl+C / X / V") && other.contains("Ctrl+A"), "{other}");
     }
 
     #[test]
@@ -2677,18 +3400,6 @@ mod tests {
     }
 
     #[test]
-    fn a_gesture_moves_one_step_at_a_time_never_a_held_bunch() {
-        for (_, steps) in recorded() {
-            let mut g = Gesture::new(Instant::now());
-            for s in steps {
-                if let Some((_, n)) = g.step(s, 1) {
-                    assert_eq!(n, 1);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn recorded_gestures_move_only_the_way_they_were_meant() {
         for (i, (meant, steps)) in recorded().iter().enumerate() {
             let moved = replay(steps);
@@ -2743,4 +3454,286 @@ mod tests {
         assert!(screen[2].contains("**bold** one"), "the cursor's line as typed");
         assert!(screen[3].contains("bold two") && !screen[3].contains("**"), "the next line rendered");
     }
+
+    /// A key handled with no frame after it, as in a batch of events
+    fn key_only(h: &mut Harness, code: KeyCode, modifiers: KeyModifiers) {
+        h.app.handle(Event::Key(KeyEvent { code, modifiers, kind: KeyEventKind::Press, state: KeyEventState::NONE }));
+    }
+
+    /// Scrolled far down a long draft, which the agent then makes 5 lines
+    /// long, with no frame since
+    fn shrunk_below_the_view() -> Harness {
+        let mut h = Harness::new(&numbered(100), 40, 12);
+        h.wheel(true, 80);
+        fs::write(&h.path, numbered(5)).unwrap();
+        h.app.poll_disk();
+        assert_eq!(h.app.doc.lines.len(), 5);
+        h
+    }
+
+    #[test]
+    fn the_wheel_and_page_keys_after_the_draft_got_shorter_scroll_within_it() {
+        for (what, down) in [("wheel", false), ("wheel", true), ("page", false), ("page", true)] {
+            let mut h = shrunk_below_the_view();
+            if what == "wheel" {
+                h.mouse(if down { MouseEventKind::ScrollDown } else { MouseEventKind::ScrollUp }, 5, 5);
+                h.app.apply_scroll();
+            } else {
+                key_only(&mut h, if down { KeyCode::PageDown } else { KeyCode::PageUp }, KeyModifiers::NONE);
+            }
+            let screen = h.frame().join("\n");
+            assert!(screen.contains("line 5"), "{what} {down}: {screen}");
+        }
+        // the draft emptied by the user, then a page down, in one batch
+        let mut h = Harness::new(&numbered(100), 40, 12);
+        h.wheel(true, 80);
+        key_only(&mut h, KeyCode::Char('a'), KeyModifiers::SUPER);
+        key_only(&mut h, KeyCode::Backspace, KeyModifiers::NONE);
+        key_only(&mut h, KeyCode::PageDown, KeyModifiers::NONE);
+        h.frame();
+        assert_eq!(h.app.doc.lines, vec![""]);
+    }
+
+    #[test]
+    fn a_click_after_the_draft_got_shorter_stays_within_it() {
+        let mut h = shrunk_below_the_view();
+        h.mouse(MouseEventKind::Down(MouseButton::Left), 5, 5);
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), 6, 6);
+        h.mouse(MouseEventKind::Up(MouseButton::Left), 6, 6);
+        h.frame();
+        assert!(h.app.doc.cursor.line < 5);
+    }
+
+    #[test]
+    fn esc_in_find_after_the_draft_got_shorter_goes_back_within_it() {
+        let mut h = Harness::new(&numbered(50), 40, 12);
+        h.app.doc.anchor = Some(Pos::new(45, 2));
+        h.app.doc.cursor = Pos::new(40, 3);
+        h.app.follow = true;
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        h.typ("line 2");
+        fs::write(&h.path, numbered(5)).unwrap();
+        h.app.poll_disk();
+        press(&mut h, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(h.app.find.is_none());
+        // their lines are gone: where the lines after them would start
+        assert_eq!(h.app.doc.cursor, Pos::new(4, 0));
+        assert_eq!(h.app.doc.anchor, Some(Pos::new(4, 0)));
+        assert!(h.frame().join("\n").contains("line 5"));
+    }
+
+    #[test]
+    fn ctrl_c_in_find_goes_back_as_esc_does() {
+        let mut h = Harness::new(&numbered(20), 40, 12);
+        h.app.doc.cursor = Pos::new(2, 1);
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        h.typ("line 15");
+        assert_eq!(h.app.doc.cursor, Pos::new(14, 0));
+        press(&mut h, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(h.app.find.is_none());
+        assert_eq!(h.app.doc.cursor, Pos::new(2, 1), "back where find opened");
+        assert_eq!(h.app.find_shown, None, "no matches left highlighted");
+    }
+
+    #[test]
+    fn page_keys_move_the_view_and_the_cursor_a_page_less_two_rows() {
+        // 9 rows of text: a page is 7
+        let mut h = Harness::new(&numbered(100), 40, 12);
+        h.wheel(true, 10);
+        h.app.doc.cursor = Pos::new(15, 0);
+        h.frame();
+        assert_eq!(h.app.top, (10, 0));
+        press(&mut h, KeyCode::PageDown, KeyModifiers::NONE);
+        assert_eq!((h.app.top, h.app.doc.cursor), ((17, 0), Pos::new(22, 0)), "down a page, the cursor on its row");
+        press(&mut h, KeyCode::PageUp, KeyModifiers::NONE);
+        assert_eq!((h.app.top, h.app.doc.cursor), ((10, 0), Pos::new(15, 0)), "and back up");
+        press(&mut h, KeyCode::PageUp, KeyModifiers::NONE);
+        assert_eq!((h.app.top, h.app.doc.cursor), ((3, 0), Pos::new(8, 0)));
+        press(&mut h, KeyCode::PageUp, KeyModifiers::NONE);
+        assert_eq!((h.app.top, h.app.doc.cursor), ((0, 0), Pos::new(1, 0)), "at the start the cursor moves the rest");
+        press(&mut h, KeyCode::PageUp, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 0));
+        // with the cursor out of view: the middle of the new view
+        h.wheel(true, 50);
+        press(&mut h, KeyCode::PageDown, KeyModifiers::NONE);
+        assert_eq!((h.app.top, h.app.doc.cursor), ((57, 0), Pos::new(61, 0)));
+    }
+
+    #[test]
+    fn a_narrower_block_where_a_scrolled_one_was_shows_its_text() {
+        let text = format!("top\n```\n{}\n```\nafter", "a".repeat(100));
+        let mut h = Harness::new(&text, 40, 12);
+        h.app.set_hscroll(1, 60);
+        assert!(h.frame()[4].contains("aaa"));
+        h.app.doc.replace_text("top\n```\nshort code\n```\nafter");
+        assert!(h.frame()[4].contains("short code"), "{:?}", h.frame()[4]);
+        assert!(h.app.hscroll.contains_key(&1), "the block's scroll kept while it's there");
+        h.app.doc.replace_text(&format!("top\n```\n{}x\n```\nafter", "b".repeat(50)));
+        assert!(h.frame()[4].trim_end().ends_with("bbbx"), "scrolled no further than its end: {:?}", h.frame()[4]);
+        h.app.doc.replace_text("top\nplain\n```\ncode\n```");
+        h.frame();
+        assert!(!h.app.hscroll.contains_key(&1), "a line no longer starting a block keeps no scroll");
+    }
+
+    #[test]
+    fn find_and_f3_select_a_note_whole_or_not_at_all() {
+        let mut h = Harness::new("ab ⟦xy⟧ cd ab ⟦xy⟧", 40, 8);
+        let whole = (Pos::new(0, 1), Pos::new(0, "ab ⟦xy⟧".len()));
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        h.typ("b ⟦x");
+        press(&mut h, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.selection(), Some(whole), "find: the note whole");
+        press(&mut h, KeyCode::F(3), KeyModifiers::NONE);
+        let second = "ab ⟦xy⟧ cd a".len();
+        assert_eq!(h.app.doc.selection(), Some((Pos::new(0, second), Pos::new(0, h.app.doc.lines[0].len()))), "F3: the next, whole");
+    }
+
+    #[test]
+    fn a_mascot_frame_past_due_redraws() {
+        let mut h = Harness::new("x", 40, 8);
+        assert!(!h.app.timed());
+        h.app.mascot_next = Some(Instant::now() - Duration::from_millis(1));
+        assert!(h.app.timed(), "else the deadline stays in the past and the loop spins");
+        h.frame();
+        assert_eq!(h.app.mascot_next, None, "a frame sets the next");
+    }
+
+    #[test]
+    fn setting_up_the_extras_wakes_the_loop_rather_than_it_polling() {
+        let mut h = Harness::new("x", 60, 16);
+        h.app.extras = Some(Offer { items: vec![Extra::Mascot], ticked: vec![true], current: 0, closes: None });
+        h.app.extras_work = Some(Arc::new(Mutex::new(Work { total: 3, ..Work::default() })));
+        assert!(h.app.next_deadline() > Instant::now() + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_plugins_version_is_read_again_only_when_its_manifest_changes() {
+        let root = std::env::temp_dir().join(format!("draft-editor-manifest-{}", std::process::id()));
+        let skill = root.join("skills/draft-beside");
+        fs::create_dir_all(&skill).unwrap();
+        fs::create_dir_all(root.join(".claude-plugin")).unwrap();
+        let manifest = root.join(".claude-plugin/plugin.json");
+        fs::write(&manifest, r#"{"version": "9.9.9"}"#).unwrap();
+        let mut h = Harness::new("x", 60, 16);
+        h.app.check_version_in(&skill);
+        assert!(matches!(&h.app.update, Some(Update::Ask { version, .. }) if version == "9.9.9"));
+        h.app.update = None;
+        let when = mtime(&manifest).unwrap();
+        let set_time = |t: SystemTime| fs::File::options().write(true).open(&manifest).unwrap().set_modified(t).unwrap();
+        fs::write(&manifest, r#"{"version": "9.9.8"}"#).unwrap();
+        set_time(when);
+        h.app.check_version_in(&skill);
+        assert!(h.app.update.is_none(), "its time unchanged: not read");
+        set_time(when + Duration::from_secs(10));
+        h.app.check_version_in(&skill);
+        assert!(matches!(&h.app.update, Some(Update::Ask { version, .. }) if version == "9.9.8"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn up_and_down_go_through_a_wrapped_line_row_by_row() {
+        let long = "word ".repeat(12);
+        let mut h = Harness::new(&format!("short\n{}\nend", long.trim_end()), 40, 10);
+        h.app.doc.cursor = Pos::new(0, 2);
+        press(&mut h, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.cursor, Pos::new(1, 2));
+        press(&mut h, KeyCode::Down, KeyModifiers::NONE);
+        let second = h.app.doc.cursor;
+        assert!(second.line == 1 && second.col > 30, "its second row: {second:?}");
+        press(&mut h, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.cursor, Pos::new(2, 2));
+        press(&mut h, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.cursor, second, "back up onto its last row");
+        press(&mut h, KeyCode::Up, KeyModifiers::NONE);
+        press(&mut h, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 2));
+    }
+
+    #[test]
+    fn a_batch_of_keys_is_analysed_once_when_its_rows_are_needed() {
+        let mut h = Harness::new("one\ntwo", 40, 8);
+        let analysed = h.app.an_version;
+        for c in "abc".chars() {
+            key_only(&mut h, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        assert_eq!(h.app.an_version, analysed, "typing alone analyses nothing");
+        h.frame();
+        assert_eq!(h.app.an_version, h.app.doc.version);
+    }
+
+    #[test]
+    fn the_hook_reads_the_draft_each_request_names() {
+        let name = "slack #x (release notes)";
+        let at = Some(("line 3:5-12".to_string(), "a \"quoted\" bit".to_string()));
+        let diff = Some(("4".to_string(), format!(".{name}.diff")));
+        for msg in [
+            request_message(name, at.clone(), None, "shorter?"),
+            request_message(name, at, diff.clone(), "shorter?"),
+            request_message(name, None, None, "tone it \"down\""),
+            request_message(name, None, diff, "ok?"),
+        ] {
+            assert_eq!(crate::hook::requested(&msg), Some(name), "{msg}");
+        }
+        let mut h = Harness::new("one\n", 40, 10);
+        let name = h.app.name();
+        h.typ("X");
+        assert_eq!(crate::hook::requested(&h.app.saved_message()), Some(name.as_str()), "with changes");
+        assert_eq!(crate::hook::requested(&h.app.saved_message()), Some(name.as_str()), "without");
+        let _ = fs::remove_file(h.path.with_file_name(format!(".{name}.diff")));
+    }
+
+    #[test]
+    fn the_find_box_follows_an_agent_edit_that_shortens_the_draft() {
+        let mut h = Harness::new("one\ntwo\nthree three three\n", 40, 10);
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        h.typ("three");
+        press(&mut h, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut h, KeyCode::Down, KeyModifiers::NONE);
+        fs::write(&h.path, "one\n").unwrap();
+        h.app.poll_disk();
+        assert_eq!(h.app.find.as_ref().map(|f| (f.current, f.count)), Some((None, (0, 0))), "its matches are gone");
+        h.frame();
+        press(&mut h, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.selection(), None);
+        h.typ("x");
+        assert_eq!(h.app.doc.text(), "xone\n");
+
+        let mut h = Harness::new("one\ntwo\nthree three three\n", 40, 10);
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        h.typ("three");
+        press(&mut h, KeyCode::Down, KeyModifiers::NONE);
+        fs::write(&h.path, "three three three\n").unwrap();
+        h.app.poll_disk();
+        let col = "three ".len();
+        assert_eq!(h.app.find.as_ref().map(|f| (f.current, f.count)), Some((Some((Pos::new(0, col), Pos::new(0, col + 5))), (2, 3))), "the current match moved up with its line");
+        press(&mut h, KeyCode::F(3), KeyModifiers::NONE);
+        press(&mut h, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.selected_text().as_deref(), Some("three"));
+        assert_eq!(h.app.doc.selection().map(|s| s.0), Some(Pos::new(0, 2 * col)), "F3 went on from there");
+
+        let mut h = Harness::new("one\ntwo\nthree\n", 40, 10);
+        h.app.doc.cursor = Pos::new(2, 2);
+        press(&mut h, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        h.typ("zzz");
+        fs::write(&h.path, "three\n").unwrap();
+        h.app.poll_disk();
+        press(&mut h, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 2), "Esc goes back to where find opened, on its text");
+    }
+
+    #[test]
+    fn a_blocks_sideways_scroll_moves_with_lines_the_agent_adds_above_it() {
+        let text = format!("top\n```\n{}\n```\nafter\n", "a".repeat(100));
+        let mut h = Harness::new(&text, 40, 12);
+        h.app.set_hscroll(1, 60);
+        fs::write(&h.path, format!("new\nlines\n{text}")).unwrap();
+        h.app.poll_disk();
+        h.frame();
+        assert_eq!(h.app.hscroll, HashMap::from([(3, 60)]), "kept by the block's first line where it went");
+        fs::write(&h.path, format!("lines\n{text}")).unwrap();
+        h.app.poll_disk();
+        h.frame();
+        assert_eq!(h.app.hscroll, HashMap::from([(2, 60)]));
+    }
+
 }

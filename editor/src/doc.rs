@@ -1,5 +1,7 @@
 // The draft's text as lines, with a cursor, a selection anchor and undo.
 // Columns are byte offsets into a line, always on a grapheme boundary.
+use crate::md::{parse_marker, scan_notes};
+use diffy::DiffOptions;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -24,7 +26,17 @@ enum EditKind {
 
 struct Snapshot {
     lines: Vec<String>,
+    trailing_newline: bool,
     cursor: Pos,
+}
+
+/// The last edit, for grouping undo steps: its kind, when, and where it
+/// left the cursor
+#[derive(Clone, Copy)]
+struct LastEdit {
+    kind: EditKind,
+    at: Instant,
+    end: Pos,
 }
 
 pub struct Doc {
@@ -35,7 +47,62 @@ pub struct Doc {
     trailing_newline: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
-    last_edit: Option<(EditKind, Instant)>,
+    last_edit: Option<LastEdit>,
+}
+
+/// Where each line of a replaced text went in the new one: lines outside
+/// the changed hunks shift by what was added or removed above them; a line
+/// in one goes to the same place in its new lines, or their last
+pub struct LineMap {
+    /// Each changed hunk, in order: (old start, old length, new start, new
+    /// length), counting lines from 0
+    hunks: Vec<(usize, usize, usize, usize)>,
+}
+
+impl LineMap {
+    fn new(old: &[String], new: &[String]) -> Self {
+        let text = |lines: &[String]| lines.join("\n") + "\n";
+        let (old, new) = (text(old), text(new));
+        let mut opts = DiffOptions::new();
+        opts.set_context_len(0);
+        let patch = opts.create_patch(&old, &new);
+        // a hunk range starts from 1, or names the line before when empty
+        let start = |start: usize, len: usize| if len > 0 { start - 1 } else { start };
+        let hunks = patch
+            .hunks()
+            .iter()
+            .map(|h| {
+                let (o, n) = (h.old_range(), h.new_range());
+                (start(o.start(), o.len()), o.len(), start(n.start(), n.len()), n.len())
+            })
+            .collect();
+        LineMap { hunks }
+    }
+
+    /// The old line's place in the new text, and whether its text is
+    /// unchanged
+    pub fn line(&self, old: usize) -> (usize, bool) {
+        let mut shift = 0isize;
+        for &(os, ol, ns, nl) in &self.hunks {
+            if old < os {
+                break;
+            }
+            if old < os + ol {
+                let k = old - os;
+                return (ns + k.min(nl.saturating_sub(1)), false);
+            }
+            shift += nl as isize - ol as isize;
+        }
+        (old.saturating_add_signed(shift), true)
+    }
+
+    /// The old place's position in the new text: on a deleted line, the
+    /// start of the line after it
+    pub fn pos(&self, p: Pos) -> Pos {
+        let (line, same) = self.line(p.line);
+        let gone = !same && self.hunks.iter().any(|&(os, ol, _, nl)| nl == 0 && (os..os + ol).contains(&p.line));
+        Pos::new(line, if gone { 0 } else { p.col })
+    }
 }
 
 fn split(text: &str) -> (Vec<String>, bool) {
@@ -47,6 +114,25 @@ fn split(text: &str) -> (Vec<String>, bool) {
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// The grapheme boundary at col or the nearest one before it (after it, going
+/// forward), col capped at the text's end
+fn snap(text: &str, col: usize, forward: bool) -> usize {
+    if col >= text.len() {
+        return text.len();
+    }
+    let mut before = 0;
+    for (i, _) in text.grapheme_indices(true) {
+        if i == col {
+            return col;
+        }
+        if i > col {
+            return if forward { i } else { before };
+        }
+        before = i;
+    }
+    if forward { text.len() } else { before }
 }
 
 impl Doc {
@@ -72,26 +158,31 @@ impl Doc {
         t
     }
 
-    /// Replaces the whole text (a reload or a merge), keeping the cursor's
-    /// line and column where they still exist. Undo can step back over it.
+    /// Replaces the whole text (a reload or a merge), the cursor and anchor
+    /// staying on their lines' text. Undo can step back over it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn replace_text(&mut self, text: &str) {
+        self.replace_text_mapped(text);
+    }
+
+    /// Replaces the whole text like replace_text, and tells where each old
+    /// line went
+    pub fn replace_text_mapped(&mut self, text: &str) -> LineMap {
         self.snapshot(EditKind::Other);
         let (lines, trailing) = split(text);
+        let map = LineMap::new(&self.lines, &lines);
         self.lines = lines;
         self.trailing_newline = trailing;
-        self.cursor = self.clamp(self.cursor);
-        self.anchor = self.anchor.map(|a| self.clamp(a));
+        self.cursor = self.clamp(map.pos(self.cursor));
+        self.anchor = self.anchor.map(|a| self.clamp(map.pos(a)));
         self.version += 1;
+        map
     }
 
     pub fn clamp(&self, p: Pos) -> Pos {
         let line = p.line.min(self.lines.len() - 1);
         let text = &self.lines[line];
-        let mut col = p.col.min(text.len());
-        while !text.is_char_boundary(col) {
-            col -= 1;
-        }
-        Pos::new(line, col)
+        Pos::new(line, snap(text, p.col, false))
     }
 
     pub fn selection(&self) -> Option<(Pos, Pos)> {
@@ -111,6 +202,7 @@ impl Doc {
         }
         self.cursor = self.clamp(p);
         self.keep_notes_whole();
+        self.last_edit = None;
     }
 
     pub fn select_all(&mut self) {
@@ -134,59 +226,67 @@ impl Doc {
         Some(out)
     }
 
+    /// Takes an undo step before an edit of this kind, unless it carries on
+    /// the last one: the same kind of typing or deleting, within a second,
+    /// from where that one left the cursor
     fn snapshot(&mut self, kind: EditKind) {
         let now = Instant::now();
-        let grouped = matches!(self.last_edit, Some((k, t)) if k == kind && kind != EditKind::Other
-            && now.duration_since(t) < Duration::from_millis(1000));
+        let grouped = matches!(self.last_edit, Some(e) if e.kind == kind && kind != EditKind::Other
+            && e.end == self.cursor && now.duration_since(e.at) < Duration::from_millis(1000));
         if !grouped {
-            self.undo.push(Snapshot { lines: self.lines.clone(), cursor: self.cursor });
+            self.undo.push(self.snapshot_now());
             if self.undo.len() > 500 {
                 self.undo.remove(0);
             }
         }
         self.redo.clear();
-        self.last_edit = Some((kind, now));
+        self.last_edit = Some(LastEdit { kind, at: now, end: self.cursor });
+    }
+
+    /// Notes where an edit left the cursor, for snapshot's grouping
+    fn edited(&mut self) {
+        if let Some(e) = &mut self.last_edit {
+            e.end = self.cursor;
+        }
+    }
+
+    fn snapshot_now(&self) -> Snapshot {
+        Snapshot { lines: self.lines.clone(), trailing_newline: self.trailing_newline, cursor: self.cursor }
+    }
+
+    /// Puts a snapshot's text back, returning the text it replaced
+    fn restore(&mut self, s: Snapshot) -> Snapshot {
+        let old = Snapshot {
+            lines: std::mem::replace(&mut self.lines, s.lines),
+            trailing_newline: std::mem::replace(&mut self.trailing_newline, s.trailing_newline),
+            cursor: self.cursor,
+        };
+        self.cursor = self.clamp(s.cursor);
+        self.anchor = None;
+        self.last_edit = None;
+        self.version += 1;
+        old
     }
 
     pub fn undo(&mut self) {
         if let Some(s) = self.undo.pop() {
-            self.redo.push(Snapshot { lines: std::mem::replace(&mut self.lines, s.lines), cursor: self.cursor });
-            self.cursor = self.clamp(s.cursor);
-            self.anchor = None;
-            self.last_edit = None;
-            self.version += 1;
+            let old = self.restore(s);
+            self.redo.push(old);
         }
     }
 
     pub fn redo(&mut self) {
         if let Some(s) = self.redo.pop() {
-            self.undo.push(Snapshot { lines: std::mem::replace(&mut self.lines, s.lines), cursor: self.cursor });
-            self.cursor = self.clamp(s.cursor);
-            self.anchor = None;
-            self.last_edit = None;
-            self.version += 1;
+            let old = self.restore(s);
+            self.undo.push(old);
         }
     }
 
     /// The draft's notes: each ⟦ and the first ⟧ after it, a second ⟦
     /// before that ⟧ leaving the first one unclosed
     pub fn note_pairs(&self) -> Vec<(Pos, Pos)> {
-        let mut pairs = Vec::new();
-        let mut open: Option<Pos> = None;
-        for (l, line) in self.lines.iter().enumerate() {
-            for (c, ch) in line.char_indices() {
-                match ch {
-                    '⟦' => open = Some(Pos::new(l, c)),
-                    '⟧' => {
-                        if let Some(o) = open.take() {
-                            pairs.push((o, Pos::new(l, c)));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        pairs
+        let at = |(l, c): (usize, usize)| Pos::new(l, c);
+        scan_notes(&self.lines).0.into_iter().map(|(o, c)| (at(o), at(c))).collect()
     }
 
     /// A selection never holds part of a note: started outside one, its
@@ -234,6 +334,7 @@ impl Doc {
             }
         }
         self.cursor = cursor;
+        self.edited();
     }
 
     fn remove_range(&mut self, a: Pos, b: Pos) {
@@ -262,7 +363,11 @@ impl Doc {
 
     pub fn insert(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
-        self.snapshot(if s.contains('\n') || s.len() > 1 { EditKind::Other } else { EditKind::Insert });
+        if self.selection().is_some() {
+            self.last_edit = None;
+        }
+        let one = s.graphemes(true).count() == 1 && !s.contains('\n');
+        self.snapshot(if one { EditKind::Insert } else { EditKind::Other });
         self.delete_selection();
         let Pos { line, col } = self.cursor;
         let tail = self.lines[line].split_off(col);
@@ -277,16 +382,22 @@ impl Doc {
         self.lines[cur].push_str(&tail);
         self.cursor = Pos::new(cur, col);
         self.version += 1;
+        self.edited();
     }
 
     /// Enter: a new line, continuing a list item's marker; on an empty item,
-    /// the marker goes instead
+    /// the marker goes instead. Before the end of the indent and marker, a
+    /// plain line break.
     pub fn newline(&mut self) {
-        let line = &self.lines[self.cursor.line];
+        let at = self.selection().map_or(self.cursor, |(a, _)| a);
+        let line = &self.lines[at.line];
         let indent: String = line.chars().take_while(|c| *c == ' ').collect();
         let rest = &line[indent.len()..];
         let marker = list_marker(rest);
-        if let Some((m, len)) = &marker {
+        let prefix = indent.len() + marker.as_ref().map_or(0, |(_, len)| *len);
+        if at.col < prefix {
+            self.insert("\n");
+        } else if let Some((m, len)) = &marker {
             if rest.len() == *len && self.selection().is_none() {
                 self.snapshot(EditKind::Other);
                 self.lines[self.cursor.line].clear();
@@ -350,6 +461,7 @@ impl Doc {
             self.anchor = None;
             return false;
         }
+        self.last_edit = None;
         self.snapshot(kind);
         self.delete_selection()
     }
@@ -427,17 +539,20 @@ impl Doc {
     /// Where the selection is and what it says, for an ask: "line 3:5-12" or
     /// "lines 3:5-4:2" (columns in characters from 1, the end inclusive), and
     /// its text with each line trimmed, joined by " ⏎ ", cut to 160
-    /// characters
+    /// characters. None for no selection, or one of just a line break.
     pub fn ask_place(&self) -> Option<(String, String)> {
         let (a, mut b) = self.selection()?;
         // a selection ending at a line start ends with the line before's break
         if b.col == 0 && b.line > a.line {
             b = Pos::new(b.line - 1, self.lines[b.line - 1].len());
         }
+        if b <= a {
+            return None;
+        }
         let chars = |p: Pos| self.lines[p.line][..p.col].chars().count();
         let (sl, sc, el, ec) = (a.line + 1, chars(a) + 1, b.line + 1, chars(b));
         let place = if sl == el {
-            if ec > sc { format!("line {sl}:{sc}-{ec}") } else { format!("line {sl}:{sc}") }
+            format!("line {sl}:{sc}-{ec}")
         } else {
             format!("lines {sl}:{sc}-{el}:{ec}")
         };
@@ -513,7 +628,8 @@ impl Doc {
         while i > 0 && is_word(chars[i - 1].1) {
             i -= 1;
         }
-        Pos::new(p.line, if i < chars.len() { chars[i].0 } else { 0 })
+        let col = if i < chars.len() { chars[i].0 } else { 0 };
+        Pos::new(p.line, snap(text, col, false))
     }
 
     pub fn word_right(&self, p: Pos) -> Pos {
@@ -536,47 +652,49 @@ impl Doc {
             }
             it.next();
         }
-        Pos::new(p.line, p.col + end)
+        Pos::new(p.line, snap(text, p.col + end, true))
     }
 
     /// The word around p, for a double click
     pub fn word_at(&self, p: Pos) -> (Pos, Pos) {
         let text = &self.lines[p.line];
-        let mut a = p.col;
-        let mut b = p.col;
-        let before: Vec<(usize, char)> = text[..p.col].char_indices().collect();
+        let col = snap(text, p.col, false);
+        let mut a = col;
+        let mut b = col;
+        let before: Vec<(usize, char)> = text[..col].char_indices().collect();
         for &(i, c) in before.iter().rev() {
             if !is_word(c) {
                 break;
             }
             a = i;
         }
-        for (i, c) in text[p.col..].char_indices() {
+        for (i, c) in text[col..].char_indices() {
             if !is_word(c) {
                 break;
             }
-            b = p.col + i + c.len_utf8();
+            b = col + i + c.len_utf8();
         }
-        (Pos::new(p.line, a), Pos::new(p.line, b))
+        (Pos::new(p.line, snap(text, a, false)), Pos::new(p.line, snap(text, b, true)))
     }
 }
 
 /// A list item's marker at the start of s (indent removed): the marker to
 /// continue with on a new line, and the marker's length in s
 pub fn list_marker(s: &str) -> Option<(String, usize)> {
+    let m = parse_marker(s)?;
     let b = s.as_bytes();
-    if b.len() >= 2 && matches!(b[0], b'-' | b'*' | b'+') && b[1] == b' ' {
+    if m.end == m.mark {
+        return None;
+    }
+    if !m.ordered {
         if s[2..].starts_with("[ ] ") || s[2..].starts_with("[x] ") {
             return Some((format!("{} [ ] ", b[0] as char), 6));
         }
         return Some((format!("{} ", b[0] as char), 2));
     }
-    let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
-    if digits > 0 && b.len() > digits + 1 && matches!(b[digits], b'.' | b')') && b[digits + 1] == b' ' {
-        let n: u64 = s[..digits].parse().ok()?;
-        return Some((format!("{}{} ", n + 1, b[digits] as char), digits + 2));
-    }
-    None
+    // a number too big to count on from isn't continued
+    let n: u64 = s[..m.mark - 1].parse().ok()?;
+    Some((format!("{}{} ", n.checked_add(1)?, b[m.mark - 1] as char), m.mark + 1))
 }
 
 #[cfg(test)]
@@ -754,6 +872,141 @@ mod tests {
         d.cursor = Pos::new(0, line.len());
         d.keep_notes_whole();
         assert_eq!(d.cursor, Pos::new(0, line.len()));
+    }
+
+    #[test]
+    fn a_reload_keeps_the_cursor_on_its_text() {
+        let mut d = doc("one\ntwo\nthree\nfour", 2, 3);
+        d.anchor = Some(Pos::new(1, 1));
+        d.replace_text("zero\none\ntwo\nthree\nfour");
+        assert_eq!((d.cursor, d.anchor), (Pos::new(3, 3), Some(Pos::new(2, 1))), "lines added above");
+        d.replace_text("two\nthree\nfour");
+        assert_eq!((d.cursor, d.anchor), (Pos::new(1, 3), Some(Pos::new(0, 1))), "lines removed above");
+        d.replace_text("new\ntwo\nthree\nfour (agent)\nfive");
+        assert_eq!(d.cursor, Pos::new(2, 3), "a line added above and others changed below");
+        d.replace_text("new\ntwo\nTHREE\nfour (agent)\nfive");
+        assert_eq!(d.cursor, Pos::new(2, 3), "its own line changed: kept on it");
+        d.replace_text("new\ntwo\nfour (agent)\nfive");
+        assert_eq!(d.cursor, Pos::new(2, 0), "its line removed: the start of the next");
+        let map = d.replace_text_mapped("x\ny\nnew\ntwo\nfour (agent)\nfive");
+        assert_eq!(map.line(3), (5, true));
+        assert_eq!(map.line(0), (2, true));
+    }
+
+    #[test]
+    fn typing_non_ascii_undoes_as_one_step() {
+        let mut d = doc("", 0, 0);
+        for c in ["é", "ü", "ß", "日"] {
+            d.insert(c);
+        }
+        d.undo();
+        assert_eq!(d.lines, vec![""]);
+    }
+
+    #[test]
+    fn enter_before_a_list_markers_end_breaks_the_line_plainly() {
+        let mut d = doc("- one", 0, 0);
+        d.newline();
+        assert_eq!(d.lines, vec!["", "- one"]);
+        let mut d = doc("  1. one", 0, 3);
+        d.newline();
+        assert_eq!(d.lines, vec!["  1", ". one"]);
+        let mut d = doc("  text", 0, 0);
+        d.newline();
+        assert_eq!(d.lines, vec!["", "  text"], "before an indent, nothing added");
+        let mut d = doc("- one", 0, 2);
+        d.newline();
+        assert_eq!(d.lines, vec!["- ", "- one"], "at the marker's end, it carries on");
+    }
+
+    #[test]
+    fn undo_brings_back_the_trailing_newline() {
+        let mut d = Doc::new("a\n");
+        d.replace_text("a");
+        assert_eq!(d.text(), "a");
+        d.undo();
+        assert_eq!(d.text(), "a\n");
+        d.redo();
+        assert_eq!(d.text(), "a");
+    }
+
+    #[test]
+    fn an_undo_step_ends_where_the_cursor_moves_or_a_selection_goes() {
+        // typing, a move, more typing
+        let mut d = doc("", 0, 0);
+        d.insert("a");
+        d.insert("b");
+        d.move_to(Pos::new(0, 0), false);
+        d.insert("c");
+        d.undo();
+        assert_eq!(d.lines, vec!["ab"]);
+        // typing, a click (the cursor set elsewhere), more typing
+        let mut d = doc("xy", 0, 2);
+        d.insert("a");
+        d.cursor = Pos::new(0, 0);
+        d.insert("b");
+        d.undo();
+        assert_eq!(d.lines, vec!["xya"]);
+        // backspaces, then deleting a selection
+        let mut d = doc("abcdef", 0, 6);
+        d.backspace();
+        d.backspace();
+        d.anchor = Some(Pos::new(0, 0));
+        d.cursor = Pos::new(0, 2);
+        d.backspace();
+        assert_eq!(d.lines, vec!["cd"]);
+        d.undo();
+        assert_eq!(d.lines, vec!["abcd"]);
+        // backspaces up to a note, the one selecting it, the one deleting it
+        let mut d = doc("a ⟦n⟧ bc", 0, "a ⟦n⟧ bc".len());
+        for _ in 0..5 {
+            d.backspace();
+        }
+        assert_eq!(d.lines, vec!["a "]);
+        d.undo();
+        assert_eq!(d.lines, vec!["a ⟦n⟧"]);
+        d.undo();
+        assert_eq!(d.lines, vec!["a ⟦n⟧ bc"]);
+    }
+
+    #[test]
+    fn moves_and_clamps_stay_on_grapheme_boundaries() {
+        for text in ["cafe\u{301} x", "x e\u{301}b \u{301}y", "क्षि ab", "👍🏽 ok"] {
+            let d = doc(text, 0, 0);
+            let bounds: Vec<usize> =
+                text.grapheme_indices(true).map(|(i, _)| i).chain([text.len()]).collect();
+            let on = |p: Pos| bounds.contains(&p.col);
+            for (col, _) in text.char_indices().chain([(text.len(), ' ')]) {
+                let p = Pos::new(0, col);
+                assert!(on(d.clamp(p)), "clamp {text:?} {col}");
+                assert!(on(d.word_right(p)), "word_right {text:?} {col}");
+                assert!(on(d.word_left(p)), "word_left {text:?} {col}");
+                let (a, b) = d.word_at(p);
+                assert!(on(a) && on(b), "word_at {text:?} {col}");
+            }
+        }
+        let d = doc("cafe\u{301} x", 0, 0);
+        assert_eq!(d.word_right(Pos::new(0, 0)), Pos::new(0, 6));
+        assert_eq!(d.word_at(Pos::new(0, 2)), (Pos::new(0, 0), Pos::new(0, 6)));
+    }
+
+    #[test]
+    fn a_huge_item_number_isnt_counted_on() {
+        assert_eq!(list_marker("18446744073709551615. x"), None);
+        assert_eq!(list_marker("18446744073709551614. x").unwrap().0, "18446744073709551615. ");
+        let mut d = doc("18446744073709551615. x", 0, 23);
+        d.newline();
+        assert_eq!(d.lines, vec!["18446744073709551615. x", ""]);
+    }
+
+    #[test]
+    fn an_ask_needs_more_than_a_line_break_and_always_names_a_column_range() {
+        let mut d = doc("line 1\nline 2", 1, 0);
+        d.anchor = Some(Pos::new(0, 6));
+        assert_eq!(d.ask_place(), None, "just the line break");
+        let mut d = doc("abc", 0, 3);
+        d.anchor = Some(Pos::new(0, 2));
+        assert_eq!(d.ask_place(), Some(("line 1:3-3".into(), "c".into())));
     }
 
     #[test]

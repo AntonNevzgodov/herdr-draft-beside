@@ -16,19 +16,20 @@
 // therefore trusted only when that pane's shell is one of the command's
 // ancestors, as it is when Codex runs without the daemon. Under the daemon,
 // the agent's pane is the Codex pane running `codex resume <this thread>`,
-// else the one Codex pane at work in this directory, as the caller is in the
-// middle of its turn. DRAFT_AGENT_PANE names the pane outright.
+// else a Codex pane at work in this directory, as the caller is in the
+// middle of its turn: of several, the focused one, where the user just asked,
+// else the one that started working last. DRAFT_AGENT_PANE names the pane
+// outright.
 use crate::herdr::Herdr;
 use crate::meta::Meta;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const LABEL: &str = "✎ draft";
 
 /// Why opening failed, and the exit status saying so: 2 for a draft
-/// whose front matter doesn't name a known destination, 3 when the agent's pane can't be found, 1 for
-/// anything else
+/// whose front matter doesn't name a known destination or whose name holds
+/// a ", 3 when the agent's pane can't be found, 1 for anything else
 #[derive(Debug, PartialEq)]
 pub struct Failure {
     pub code: i32,
@@ -52,6 +53,8 @@ pub struct Caller {
     /// The skill's folder (DRAFT_SKILL, from scripts/draft-editor), passed
     /// on to the editor for its scripts
     pub skill: Option<String>,
+    /// The data folder (paths.rs)
+    pub data: PathBuf,
 }
 
 impl Caller {
@@ -71,6 +74,7 @@ impl Caller {
             pid: std::process::id(),
             zsh,
             skill: var("DRAFT_SKILL"),
+            data: crate::paths::data_dir(),
         }
     }
 }
@@ -95,24 +99,20 @@ pub fn caller_pane(h: &Herdr, c: &Caller) -> Result<String, String> {
         .map(|a| a.iter().filter(|a| a["agent"] == "codex").collect())
         .unwrap_or_default();
     let id = |a: &Value| a["pane_id"].as_str().unwrap_or("").to_string();
-    let mut panes: Vec<String> = codex.iter().map(|a| id(a)).filter(|p| resumes(h, p, thread)).collect();
-    if panes.is_empty() {
-        let cwd = c.cwd.to_string_lossy();
-        panes = codex
-            .iter()
-            .filter(|a| matches!(a["agent_status"].as_str(), Some("working" | "blocked")))
-            .filter(|a| a.get("foreground_cwd").filter(|v| !v.is_null()).unwrap_or(&a["cwd"]).as_str() == Some(&cwd))
-            .map(|a| id(a))
-            .collect();
+    let panes: Vec<String> = codex.iter().map(|a| id(a)).filter(|p| resumes(h, p, thread)).collect();
+    if let [only] = &panes[..] {
+        return Ok(only.clone());
     }
-    match panes.len() {
-        1 => Ok(panes.remove(0)),
-        0 => Err(format!(
-            "can't find this Codex session's pane: no Codex pane at work in {}; set DRAFT_AGENT_PANE to its pane ID",
-            c.cwd.display()
-        )),
-        _ => Err(format!("can't tell which pane this Codex session runs in ({}); set DRAFT_AGENT_PANE to its pane ID", panes.join(" "))),
-    }
+    let cwd = c.cwd.to_string_lossy();
+    let mut at_work: Vec<&&Value> = codex
+        .iter()
+        .filter(|a| matches!(a["agent_status"].as_str(), Some("working" | "blocked")))
+        .filter(|a| a.get("foreground_cwd").filter(|v| !v.is_null()).unwrap_or(&a["cwd"]).as_str() == Some(&cwd))
+        .collect();
+    at_work.sort_by_key(|a| (a["focused"] == true, a["state_change_seq"].as_u64().unwrap_or(0)));
+    at_work.last().map(|a| id(a)).ok_or_else(|| {
+        format!("can't find this Codex session's pane: no Codex pane at work in {}", c.cwd.display())
+    })
 }
 
 fn foreground(h: &Herdr, pane: &str) -> Vec<Value> {
@@ -155,8 +155,9 @@ fn is_ancestor(h: &Herdr, pane: &str, pid: u32) -> bool {
 }
 
 /// Where the new pane goes: beside the agent's pane, or below the tallest
-/// draft pane already in its tab
-pub fn place(h: &Herdr, agent_pane: &str) -> (String, &'static str) {
+/// draft pane already in its tab, of the panes the running editors recorded
+/// (`drafts`)
+pub fn place(h: &Herdr, agent_pane: &str, drafts: &[String]) -> (String, &'static str) {
     let beside = (agent_pane.to_string(), "right");
     // the pane's tab comes from herdr: the environment's can be stale, and
     // under Codex's daemon another pane's
@@ -170,8 +171,9 @@ pub fn place(h: &Herdr, agent_pane: &str) -> (String, &'static str) {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|p| p["tab_id"] == tab && p["label"].as_str().is_some_and(|l| l.starts_with(LABEL)))
+        .filter(|p| p["tab_id"] == tab)
         .filter_map(|p| p["pane_id"].as_str())
+        .filter(|id| drafts.iter().any(|d| d == id))
         .collect();
     if drafts.is_empty() {
         return beside;
@@ -208,8 +210,8 @@ pub fn destinations() -> Vec<String> {
 
 /// A zsh pane's shell reads this folder's .zshenv first, which hands over to
 /// the editor before any prompt or startup file of the user's runs
-fn zdotdir() -> std::io::Result<PathBuf> {
-    let dir = crate::mascot::data_dir().join("zdotdir");
+fn zdotdir(data: &Path) -> std::io::Result<PathBuf> {
+    let dir = data.join("zdotdir");
     std::fs::create_dir_all(&dir)?;
     let env = "# A draft pane's shell (draft-editor open points ZDOTDIR here): becomes\n\
                # the editor before any prompt or startup file of the user's runs\n\
@@ -219,15 +221,56 @@ fn zdotdir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Opens the draft beside the agent's pane and waits for its editor to
-/// start; the new pane's ID
-pub fn open(h: &Herdr, c: &Caller, file: &Path, editor: &Path, wait: Duration) -> Result<String, Failure> {
-    // a Codex command's environment is its daemon's, which may have started
-    // outside herdr: there, finding the agent's pane is the test
-    if !c.in_herdr && c.codex_thread.is_none() && c.draft_pane.is_none() {
-        return Err(fail(3, "not running inside a herdr pane"));
-    }
+/// Outside herdr no pane opens beside the agent: what it tells the user
+fn outside_herdr(c: &Caller, file: &Path, editor: &Path) -> String {
+    let cmd = c.skill.as_ref().map_or_else(|| editor.display().to_string(), |s| format!("{s}/scripts/draft-editor"));
+    format!(
+        "not inside herdr. Tell the user: we aren't in herdr, so the editor can't open beside this session; \
+         they can open the draft themselves with \"{cmd}\" '{}', and since its requests won't reach you, \
+         they say \"edited\" in chat when they want you to look.",
+        file.display()
+    )
+}
+
+/// Whether the pane waits at its shell's prompt: its foreground is the shell
+/// itself, nothing else
+fn at_prompt(h: &Herdr, pane: &str) -> Result<bool, String> {
+    let info = h.run(&["pane", "process-info", "--pane", pane]).map_err(|e| e.message)?;
+    let info = info.pointer("/result/process_info").cloned().unwrap_or_default();
+    let shell = info["shell_pid"].as_u64();
+    let shells = ["sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh"];
+    let fg = info["foreground_processes"].as_array().cloned().unwrap_or_default();
+    Ok(!fg.is_empty()
+        && fg.iter().all(|p| {
+            let name = p["name"].as_str().unwrap_or("").trim_start_matches('-');
+            p["pid"].as_u64() == shell && shells.contains(&name)
+        }))
+}
+
+/// A value quoted for the shell the editor's command is typed into: POSIX
+/// shells and fish read a single-quoted word alike when it holds no quote,
+/// backslash or line break
+fn quoted(v: &str) -> Option<String> {
+    (!v.contains(['\'', '\\', '\n'])).then(|| format!("'{v}'"))
+}
+
+/// Opens the draft and waits for its editor to start; the editor's pane ID.
+/// The draft goes beside the agent's pane, stacked below the drafts already
+/// there, or, with `into`, into that pane: one the agent made for a layout
+/// of its own, waiting at its shell's prompt.
+pub fn open(h: &Herdr, c: &Caller, file: &Path, editor: &Path, into: Option<&str>, wait: Duration) -> Result<String, Failure> {
     let file = std::path::absolute(c.cwd.join(file)).map_err(|e| fail(1, e.to_string()))?;
+    // a Codex command's environment is its daemon's, which may have started
+    // outside herdr: there, reaching herdr is the test
+    if !c.in_herdr && c.draft_pane.is_none() && (c.codex_thread.is_none() || h.run(&["agent", "list"]).is_err()) {
+        return Err(fail(3, outside_herdr(c, &file, editor)));
+    }
+    // the editor's requests quote the name, which the hook reads up to the
+    // next "
+    let name = file.file_stem().and_then(|s| s.to_str()).unwrap_or("draft").to_string();
+    if name.contains('"') {
+        return Err(fail(2, "the draft's file name can't contain a double quote (\")"));
+    }
     let text = std::fs::read_to_string(&file).map_err(|e| fail(1, format!("{}: {e}", file.display())))?;
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
     let dest = Meta::parse(&lines).and_then(|m| m.destination().map(str::to_string)).unwrap_or_default();
@@ -243,7 +286,6 @@ pub fn open(h: &Herdr, c: &Caller, file: &Path, editor: &Path, wait: Duration) -
     // learns it from herdr once there is one
     let kind = h.agent_get(&agent_pane).ok().and_then(|a| a.kind).unwrap_or_default();
 
-    let (target, direction) = place(h, &agent_pane);
     let s = |p: &Path| p.to_string_lossy().to_string();
     let mut env = vec![
         format!("DRAFT_FILE={}", s(&file)),
@@ -254,8 +296,29 @@ pub fn open(h: &Herdr, c: &Caller, file: &Path, editor: &Path, wait: Duration) -
     if let Some(skill) = &c.skill {
         env.push(format!("DRAFT_SKILL={skill}"));
     }
+    if let Some(pane) = into {
+        if pane == agent_pane {
+            return Err(fail(1, format!("pane {pane} is your own; give a pane made for the draft")));
+        }
+        match at_prompt(h, pane) {
+            Err(e) => return Err(fail(1, format!("can't open the draft in pane {pane}: {e}"))),
+            Ok(false) => return Err(fail(1, format!("pane {pane} is running something; give a pane waiting at its shell's prompt"))),
+            Ok(true) => {}
+        }
+        // the shell is already running, so the editor's settings go on its
+        // command line
+        let mut words: Vec<String> = vec!["exec".into(), "env".into()];
+        for w in env.iter().map(String::as_str).chain([s(editor).as_str(), s(&file).as_str()]) {
+            words.push(quoted(w).ok_or_else(|| fail(1, format!("can't type a path with a quote, backslash or line break into a pane: {w}")))?);
+        }
+        h.run(&["pane", "run", pane, &words.join(" ")])
+            .map_err(|e| fail(1, format!("can't start the editor in pane {pane}: {}", e.message)))?;
+        return started(h, pane, wait);
+    }
+    let recorded: Vec<String> = crate::editors::list(&c.data).into_iter().map(|e| e.pane).filter(|p| !p.is_empty()).collect();
+    let (target, direction) = place(h, &agent_pane, &recorded);
     if let Some(own) = &c.zsh {
-        let dir = zdotdir().map_err(|e| fail(1, format!("can't write the draft pane's zsh setup: {e}")))?;
+        let dir = zdotdir(&c.data).map_err(|e| fail(1, format!("can't write the draft pane's zsh setup: {e}")))?;
         env.push(format!("ZDOTDIR={}", s(&dir)));
         env.push(format!("DRAFT_ZDOTDIR={own}"));
     }
@@ -267,19 +330,23 @@ pub fn open(h: &Herdr, c: &Caller, file: &Path, editor: &Path, wait: Duration) -
     }
     let split = h.run(&args).map_err(|e| fail(1, format!("can't split pane {target}: {}", e.message)))?;
     let pane = pane_id(&split).ok_or_else(|| fail(1, "herdr didn't name the new pane"))?;
-    let _ = h.run(&["pane", "rename", &pane, LABEL]);
     if c.zsh.is_none() {
         // other shells get the command typed in; it reads the file and the
         // editor from the environment, so nothing needs quoting
         h.run(&["pane", "run", &pane, "exec \"$DRAFT_EDITOR\" \"$DRAFT_FILE\""])
             .map_err(|e| fail(1, format!("can't start the editor in pane {pane}: {}", e.message)))?;
     }
-    let started = std::time::Instant::now();
+    started(h, &pane, wait)
+}
+
+/// Waits for the editor to run in the pane; the pane's ID
+fn started(h: &Herdr, pane: &str, wait: Duration) -> Result<String, Failure> {
+    let since = std::time::Instant::now();
     loop {
-        if foreground(h, &pane).iter().any(|p| p["name"] == "draft-editor") {
-            return Ok(pane);
+        if foreground(h, pane).iter().any(|p| p["name"] == "draft-editor") {
+            return Ok(pane.to_string());
         }
-        if started.elapsed() >= wait {
+        if since.elapsed() >= wait {
             return Err(fail(1, format!("the editor did not start in pane {pane}")));
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -308,6 +375,7 @@ mod tests {
             pid: std::process::id(),
             zsh: None,
             skill: Some("/plugin/skills/draft-beside".into()),
+            data: PathBuf::from("/nonexistent/draft-beside"),
         }
     }
 
@@ -317,6 +385,10 @@ mod tests {
             .iter()
             .map(|(p, k, s, c)| json!({"agent": k, "agent_status": s, "cwd": c, "foreground_cwd": c, "pane_id": format!("w1:{p}")}))
             .collect();
+        write_agents(dir, agents);
+    }
+
+    fn write_agents(dir: &Path, agents: Vec<Value>) {
         fs::write(dir.join("agents"), json!({"id": "cli:agent:list", "result": {"agents": agents}}).to_string()).unwrap();
     }
 
@@ -371,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_without_a_resume_is_the_one_at_work_here_and_never_guessed() {
+    fn codex_without_a_resume_is_the_one_at_work_here() {
         let (h, dir) = fake();
         agents(&dir, &[
             ("p1", "codex", "idle", "/repo"),
@@ -384,23 +456,37 @@ mod tests {
         }
         let c = Caller { codex_thread: Some("t9".into()), ..caller("/repo") };
         assert_eq!(caller_pane(&h, &c), Ok("w1:p2".into()));
-        agents(&dir, &[("p1", "codex", "working", "/repo"), ("p2", "codex", "blocked", "/repo")]);
-        let err = caller_pane(&h, &c).unwrap_err();
-        assert!(err.contains("(w1:p1 w1:p2); set DRAFT_AGENT_PANE"), "{err}");
         agents(&dir, &[("p1", "codex", "idle", "/repo")]);
         let err = caller_pane(&h, &c).unwrap_err();
         assert!(err.contains("no Codex pane at work in /repo"), "{err}");
     }
 
+    #[test]
+    fn of_several_codex_panes_at_work_here_the_focused_one_else_the_last_to_start_is_it() {
+        let (h, dir) = fake();
+        for p in ["p1", "p2", "p3"] {
+            process(&dir, p, ELSEWHERE, &["codex"]);
+        }
+        let pane = |p: &str, status: &str, seq: u64, focused: bool| {
+            json!({"agent": "codex", "agent_status": status, "cwd": "/repo", "foreground_cwd": "/repo",
+                   "pane_id": format!("w1:{p}"), "state_change_seq": seq, "focused": focused})
+        };
+        let c = Caller { codex_thread: Some("t9".into()), ..caller("/repo") };
+        write_agents(&dir, vec![pane("p1", "working", 50, false), pane("p2", "blocked", 90, false), pane("p3", "working", 70, false)]);
+        assert_eq!(caller_pane(&h, &c), Ok("w1:p2".into()), "the last to start");
+        write_agents(&dir, vec![pane("p1", "working", 50, true), pane("p2", "blocked", 90, false), pane("p3", "working", 70, false)]);
+        assert_eq!(caller_pane(&h, &c), Ok("w1:p1".into()), "the focused one");
+    }
+
     /// herdr's view of tab w1:t1: the agent's pane p1, and the draft panes
     /// with their heights
     fn tab(dir: &Path, drafts: &[(&str, u64)]) {
-        let pane = |id: &str, label: Option<&str>| json!({"pane_id": id, "tab_id": "w1:t1", "workspace_id": "w1", "label": label});
-        fs::write(dir.join("pane-get"), json!({"result": {"pane": pane("w1:p1", None)}}).to_string()).unwrap();
-        let mut panes = vec![pane("w1:p1", None), json!({"pane_id": "w1:p9", "tab_id": "w1:t2", "label": LABEL})];
-        let mut rects = vec![json!({"pane_id": "w1:p1", "rect": {"height": 60}})];
+        let pane = |id: &str| json!({"pane_id": id, "tab_id": "w1:t1", "workspace_id": "w1"});
+        fs::write(dir.join("pane-get"), json!({"result": {"pane": pane("w1:p1")}}).to_string()).unwrap();
+        let mut panes = vec![pane("w1:p1"), pane("w1:p8"), json!({"pane_id": "w1:p9", "tab_id": "w1:t2"})];
+        let mut rects = vec![json!({"pane_id": "w1:p1", "rect": {"height": 60}}), json!({"pane_id": "w1:p8", "rect": {"height": 90}})];
         for (id, height) in drafts {
-            panes.push(pane(id, Some(LABEL)));
+            panes.push(pane(id));
             rects.push(json!({"pane_id": id, "rect": {"height": height}}));
         }
         fs::write(dir.join("pane-list"), json!({"result": {"panes": panes}}).to_string()).unwrap();
@@ -411,9 +497,11 @@ mod tests {
     fn the_first_draft_goes_right_of_the_agent_and_the_next_below_the_tallest() {
         let (h, dir) = fake();
         tab(&dir, &[]);
-        assert_eq!(place(&h, "w1:p1"), ("w1:p1".to_string(), "right"));
+        let recorded = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(place(&h, "w1:p1", &recorded(&["w1:p9"])), ("w1:p1".to_string(), "right"), "a draft in another tab");
         tab(&dir, &[("w1:p2", 20), ("w1:p3", 40)]);
-        assert_eq!(place(&h, "w1:p1"), ("w1:p3".to_string(), "down"));
+        // w1:p8, the tallest, is no draft's
+        assert_eq!(place(&h, "w1:p1", &recorded(&["w1:p2", "w1:p3", "w1:p9"])), ("w1:p3".to_string(), "down"));
     }
 
     fn draft_dir(name: &str) -> PathBuf {
@@ -431,7 +519,7 @@ mod tests {
         process(&dir, "w1:p2", ELSEWHERE, &["draft-editor"]);
         let drafts = draft_dir("split");
         fs::write(drafts.join("hi.md"), "---\ndestination: text\n---\n").unwrap();
-        let pane = open(&h, &caller(drafts.to_str().unwrap()), Path::new("hi.md"), Path::new("/bin/draft-editor"), Duration::ZERO);
+        let pane = open(&h, &caller(drafts.to_str().unwrap()), Path::new("hi.md"), Path::new("/bin/draft-editor"), None, Duration::ZERO);
         assert_eq!(pane, Ok("w1:p2".into()));
         let calls = fs::read_to_string(dir.join("calls")).unwrap();
         let split = calls.lines().find(|l| l.starts_with("pane split")).unwrap();
@@ -446,8 +534,93 @@ mod tests {
         ] {
             assert!(split.contains(part), "{part} in {split}");
         }
-        assert!(calls.contains(&format!("pane rename w1:p2 {LABEL}")), "{calls}");
+        assert!(!calls.contains("pane rename"), "{calls}");
         assert!(calls.contains("pane run w1:p2 exec \"$DRAFT_EDITOR\" \"$DRAFT_FILE\""), "{calls}");
+        let _ = fs::remove_dir_all(drafts);
+    }
+
+    /// herdr's process info for a pane whose foreground is its shell
+    /// itself, or the editor it became
+    fn at(dir: &Path, sub: &str, pane: &str, name: &str) {
+        fs::create_dir_all(dir.join(sub)).unwrap();
+        let info = json!({"id": "cli:pane:process-info", "result": {"type": "process_info", "process_info": {
+            "pane_id": pane, "shell_pid": 500, "foreground_process_group_id": 500,
+            "foreground_processes": [{"pid": 500, "argv": [name], "name": name}]}}});
+        fs::write(dir.join(sub).join(pane), info.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_pane_of_the_agents_making_gets_the_editor_typed_in_at_its_prompt() {
+        let (h, dir) = fake();
+        fs::write(dir.join("agent"), "claude idle\n").unwrap();
+        let drafts = draft_dir("into");
+        fs::write(drafts.join("hi.md"), "---\ndestination: text\n---\n").unwrap();
+        let c = Caller { zsh: Some(String::new()), ..caller(drafts.to_str().unwrap()) };
+        at(&dir, "process-info", "w3:p4", "-zsh");
+        at(&dir, "after-run", "w3:p4", "draft-editor");
+        let open_in = |pane: &str| open(&h, &c, Path::new("hi.md"), Path::new("/bin/draft-editor"), Some(pane), Duration::ZERO);
+        assert_eq!(open_in("w3:p4"), Ok("w3:p4".into()));
+        let calls = fs::read_to_string(dir.join("calls")).unwrap();
+        assert!(!calls.contains("pane split"), "{calls}");
+        assert!(!calls.contains("pane rename"), "{calls}");
+        let file = drafts.join("hi.md");
+        let run = format!(
+            "pane run w3:p4 exec env 'DRAFT_FILE={f}' 'DRAFT_AGENT_PANE=w1:p1' 'DRAFT_AGENT_KIND=claude' 'DRAFT_EDITOR=/bin/draft-editor' \
+             'DRAFT_SKILL=/plugin/skills/draft-beside' '/bin/draft-editor' '{f}'",
+            f = file.display()
+        );
+        assert!(calls.contains(&run), "{run} in {calls}");
+
+        // now running the editor, not at its prompt
+        let err = open_in("w3:p4").unwrap_err();
+        assert!(err.message.contains("is running something"), "{}", err.message);
+        let err = open_in("w1:p1").unwrap_err();
+        assert!(err.message.contains("is your own"), "{}", err.message);
+        let err = open_in("w9:p9").unwrap_err();
+        assert!(err.message.contains("can't open the draft in pane w9:p9"), "{}", err.message);
+        assert_eq!(quoted("it's"), None);
+        assert_eq!(quoted("a\\b"), None);
+        let _ = fs::remove_dir_all(drafts);
+    }
+
+    #[test]
+    fn a_zsh_pane_starts_the_editor_from_its_zshenv_then_restores_zdotdir() {
+        let (h, dir) = fake();
+        tab(&dir, &[]);
+        fs::write(dir.join("agent"), "claude idle\n").unwrap();
+        process(&dir, "w1:p2", ELSEWHERE, &["draft-editor"]);
+        let drafts = draft_dir("zsh");
+        fs::write(drafts.join("hi.md"), "---\ndestination: text\n---\n").unwrap();
+        let data = drafts.join("data");
+        let c = Caller { zsh: Some("/home/me/.zsh".into()), data: data.clone(), ..caller(drafts.to_str().unwrap()) };
+        assert_eq!(open(&h, &c, Path::new("hi.md"), Path::new("/bin/draft-editor"), None, Duration::ZERO), Ok("w1:p2".into()));
+        let calls = fs::read_to_string(dir.join("calls")).unwrap();
+        let split = calls.lines().find(|l| l.starts_with("pane split")).unwrap();
+        let zdotdir = data.join("zdotdir");
+        for part in [format!("--env ZDOTDIR={}", zdotdir.display()), "--env DRAFT_ZDOTDIR=/home/me/.zsh".to_string()] {
+            assert!(split.contains(&part), "{part} in {split}");
+        }
+        assert!(!calls.contains("pane run"), "nothing typed into the pane: {calls}");
+
+        // the pane's zsh reads the .zshenv before anything else and becomes
+        // the editor, given the user's own ZDOTDIR back
+        if std::process::Command::new("zsh").arg("-fc").arg("true").status().is_ok_and(|s| s.success()) {
+            let editor = drafts.join("editor.sh");
+            fs::write(&editor, "echo \"editor $1 ZDOTDIR=${ZDOTDIR-unset}\"\n").unwrap();
+            let run = |own: &str| {
+                let out = std::process::Command::new("zsh")
+                    .args(["-c", "echo the user's shell"])
+                    .env("ZDOTDIR", &zdotdir)
+                    .env("DRAFT_ZDOTDIR", own)
+                    .env("DRAFT_EDITOR", "/bin/sh")
+                    .env("DRAFT_FILE", &editor)
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            };
+            assert_eq!(run("/home/me/.zsh"), "editor  ZDOTDIR=/home/me/.zsh");
+            assert_eq!(run(""), "editor  ZDOTDIR=unset", "no ZDOTDIR of the user's");
+        }
         let _ = fs::remove_dir_all(drafts);
     }
 
@@ -458,13 +631,20 @@ mod tests {
         let c = caller(drafts.to_str().unwrap());
         for text in ["notes", "---\ndestination: fax\n---\n"] {
             fs::write(drafts.join("x.md"), text).unwrap();
-            let err = open(&h, &c, Path::new("x.md"), Path::new("/e"), Duration::ZERO).unwrap_err();
+            let err = open(&h, &c, Path::new("x.md"), Path::new("/e"), None, Duration::ZERO).unwrap_err();
             assert_eq!(err.code, 2, "{text}");
             assert!(err.message.contains("front matter naming its destination, one of: "), "{}", err.message);
         }
-        assert_eq!(open(&h, &c, Path::new("none.md"), Path::new("/e"), Duration::ZERO).unwrap_err().code, 1, "no file");
-        let outside = Caller { in_herdr: false, ..caller("/r") };
-        assert_eq!(open(&h, &outside, Path::new("x.md"), Path::new("/e"), Duration::ZERO).unwrap_err().code, 3);
+        assert_eq!(open(&h, &c, Path::new("none.md"), Path::new("/e"), None, Duration::ZERO).unwrap_err().code, 1, "no file");
+        fs::write(drafts.join("say \"hi\".md"), "---\ndestination: text\n---\n").unwrap();
+        let err = open(&h, &c, Path::new("say \"hi\".md"), Path::new("/e"), None, Duration::ZERO).unwrap_err();
+        assert_eq!((err.code, err.message.contains("double quote")), (2, true), "the requests quote the name");
+        let outside = Caller { in_herdr: false, ..caller(drafts.to_str().unwrap()) };
+        let err = open(&h, &outside, Path::new("x.md"), Path::new("/e"), None, Duration::ZERO).unwrap_err();
+        assert_eq!(err.code, 3);
+        let x = drafts.join("x.md");
+        assert!(err.message.contains(&format!("\"/plugin/skills/draft-beside/scripts/draft-editor\" '{}'", x.display())), "{}", err.message);
+        assert!(err.message.contains("we aren't in herdr") && err.message.contains("say \"edited\" in chat"), "{}", err.message);
         let _ = fs::remove_dir_all(drafts);
     }
 }
