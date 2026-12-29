@@ -36,6 +36,16 @@ pub fn requested(prompt: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// The draft a closing message from the editor names:
+/// `[draft] killed|closed "<name>"…`. Its editor is gone, so a reply to an
+/// earlier request has nowhere to show.
+pub fn closed(prompt: &str) -> Option<&str> {
+    let rest = prompt.lines().next()?.strip_prefix("[draft] ")?;
+    let rest = ["killed \"", "closed \""].iter().find_map(|p| rest.strip_prefix(p))?;
+    let name = &rest[..rest.find('"')?];
+    (!name.is_empty()).then_some(name)
+}
+
 fn names(state: &Path) -> Vec<String> {
     fs::read_to_string(state).map(|s| s.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default()
 }
@@ -86,7 +96,13 @@ pub fn handle(event: &str, input: &str, dir: &Path, data: &Path, agent_pane: Opt
     let state = dir.join(session);
     match event {
         "prompt" => {
-            let name = requested(input["prompt"].as_str()?)?;
+            let prompt = input["prompt"].as_str()?;
+            if let Some(name) = closed(prompt) {
+                let left: Vec<String> = names(&state).into_iter().filter(|n| n != name).collect();
+                let _ = if left.is_empty() { fs::remove_file(&state) } else { fs::write(&state, left.join("\n") + "\n") };
+                return None;
+            }
+            let name = requested(prompt)?;
             fs::create_dir_all(dir).ok()?;
             // sessions that ended mid-request leave their file behind
             for e in fs::read_dir(dir).ok()?.flatten() {
@@ -319,6 +335,19 @@ mod tests {
         s.prompt("[draft] saved \"notes\"");
         assert_eq!(s.reply("Hi.", None).unwrap()["decision"], "block");
         assert!(!crate::agent::reply_path(&draft).exists());
+    }
+
+    #[test]
+    fn a_closed_draft_awaits_no_reply() {
+        let s = Session::new("closed");
+        s.prompt("[draft] saved \"a\"");
+        s.prompt("[draft] saved \"b\"");
+        s.prompt("[draft] killed \"a\": the user closed its editor and deleted the draft and the files beside it; no reply needed");
+        let r = s.reason();
+        assert!(r.contains("the draft \"b\"") && !r.contains("the draft \"a\""), "{r}");
+        s.prompt("[draft] saved \"c\"");
+        s.prompt("[draft] closed \"c\": the user closed its editor and kept the draft; no reply needed");
+        assert_eq!(s.reply("Noted.", None), None, "nothing left to answer");
     }
 
     #[test]

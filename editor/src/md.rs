@@ -98,6 +98,8 @@ pub struct LineInfo {
     pub styles: Vec<(Range<usize>, Flags)>,
     /// Icons drawn before the byte they're at: a link's, an image's
     pub icons: Vec<(usize, &'static str)>,
+    /// Each link's part on this line, with where it goes
+    pub links: Vec<(Range<usize>, String)>,
     /// The callout this line belongs to, if its quote is one
     pub callout: Option<Callout>,
     /// On a callout's first line, its [!TYPE] marker with the spaces after
@@ -113,6 +115,11 @@ pub struct LineInfo {
 }
 
 impl LineInfo {
+    /// Where the link at col goes
+    pub fn link_at(&self, col: usize) -> Option<&str> {
+        self.links.iter().find(|(r, _)| r.contains(&col)).map(|(_, u)| u.as_str())
+    }
+
     pub fn is_hidden(&self, col: usize) -> bool {
         self.hidden.iter().any(|r| r.contains(&col))
     }
@@ -175,6 +182,8 @@ struct Frame {
     icon: Option<&'static str>,
     /// Markup the dialect doesn't have, shown as typed
     literal: bool,
+    /// A link's or an image's destination
+    url: Option<String>,
 }
 
 pub const LINK_ICON: &str = "󰌹 ";
@@ -247,6 +256,7 @@ fn analyze_body(lines: &[String], dialect: Dialect) -> Analysis {
     let mut hidden: Vec<Range<usize>> = Vec::new();
     let mut styles: Vec<(Range<usize>, Flags)> = Vec::new();
     let mut icons: Vec<(usize, &'static str)> = Vec::new();
+    let mut links: Vec<(Range<usize>, String)> = Vec::new();
 
     // Slack has no tables
     let opts = if slack {
@@ -335,6 +345,10 @@ fn analyze_body(lines: &[String], dialect: Dialect) -> Analysis {
                         let mut flags = Flags::default();
                         let mut icon = None;
                         let mut literal = false;
+                        let url = match &tag {
+                            Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => Some(dest_url.to_string()),
+                            _ => None,
+                        };
                         match tag {
                             // Slack: *bold* and _italic_
                             Tag::Emphasis if slack && text[r.clone()].starts_with('*') => flags.bold = true,
@@ -352,7 +366,7 @@ fn analyze_body(lines: &[String], dialect: Dialect) -> Analysis {
                                 icon = Some(LINK_ICON);
                             }
                         }
-                        frames.push(Frame { range: r.clone(), flags, children: Vec::new(), icon, literal });
+                        frames.push(Frame { range: r.clone(), flags, children: Vec::new(), icon, literal, url });
                     }
                     _ => {}
                 }
@@ -377,6 +391,9 @@ fn analyze_body(lines: &[String], dialect: Dialect) -> Analysis {
                         }
                         if let (Some(icon), Some(first)) = (f.icon, f.children.first()) {
                             icons.push((first.start, icon));
+                        }
+                        if let Some(url) = f.url {
+                            links.push((f.range.clone(), url));
                         }
                         styles.push((f.range, f.flags));
                     }
@@ -429,6 +446,9 @@ fn analyze_body(lines: &[String], dialect: Dialect) -> Analysis {
     for (r, flags) in &styles {
         let flags = *flags;
         per_line(r, Box::new(|l, lr| infos[l].styles.push((lr, flags))));
+    }
+    for (r, url) in &links {
+        per_line(r, Box::new(|l, lr| infos[l].links.push((lr, url.clone()))));
     }
     for r in &quotes {
         let (l0, _) = loc(r.start);
@@ -484,6 +504,39 @@ fn analyze_body(lines: &[String], dialect: Dialect) -> Analysis {
     }
     mark_notes(lines, &mut infos);
     Analysis { lines: infos, tables, missing: Vec::new() }
+}
+
+/// Each heading's line and its anchor, as GitHub makes them: the shown
+/// text lowercased, spaces to dashes, other punctuation dropped, and -1,
+/// -2… after a repeated one
+pub fn heading_anchors(lines: &[String], an: &Analysis) -> Vec<(usize, String)> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for (l, info) in an.lines.iter().enumerate() {
+        if !matches!(info.kind, Kind::Heading(_)) {
+            continue;
+        }
+        let line = &lines[l];
+        let shown: String = line[info.heading_end..]
+            .char_indices()
+            .filter(|(i, _)| !info.is_hidden(info.heading_end + i))
+            .map(|(_, c)| c)
+            .collect();
+        let shown = shown.trim().trim_end_matches('#').trim_end();
+        let mut slug = String::new();
+        for c in shown.chars() {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                slug.extend(c.to_lowercase());
+            } else if c == ' ' {
+                slug.push('-');
+            }
+        }
+        let n = seen.entry(slug.clone()).or_insert(0);
+        let anchor = if *n == 0 { slug.clone() } else { format!("{slug}-{n}") };
+        *n += 1;
+        out.push((l, anchor));
+    }
+    out
 }
 
 /// Plain text: nothing rendered; URLs, mentions and notes coloured, a
@@ -612,6 +665,9 @@ fn mark_urls_and_mentions(line: &str, info: &mut LineInfo, hide: bool) {
                 end -= 1;
             }
             info.styles.push((i..end, Flags { link: true, ..Flags::default() }));
+            // Slack's <url|label>: the URL ends at the bar
+            let url = line[i..end].split('|').next().unwrap_or_default();
+            info.links.push((i..end, url.to_string()));
             i = end.max(i + 1);
             continue;
         }
@@ -787,6 +843,18 @@ mod tests {
 
     fn as_dialect(lines: &[&str], d: Dialect) -> Analysis {
         analyze_as(&lines.iter().map(|s| s.to_string()).collect::<Vec<_>>(), d)
+    }
+
+    #[test]
+    fn headings_have_githubs_anchors() {
+        let lines: Vec<String> = ["# The *Plan*: v2", "## Open `questions`?", "text", "## Open questions", "Setext", "===="]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let an = analyze(&lines);
+        let anchors = heading_anchors(&lines, &an);
+        let anchors: Vec<(usize, &str)> = anchors.iter().map(|(l, a)| (*l, a.as_str())).collect();
+        assert_eq!(anchors, vec![(0, "the-plan-v2"), (1, "open-questions"), (3, "open-questions-1"), (4, "setext")]);
     }
 
     #[test]

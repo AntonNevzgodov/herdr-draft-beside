@@ -139,6 +139,67 @@ pub fn draw_at(
     (rect.x + 2, rect.y + 1, inner)
 }
 
+/// The look of the editor's own boxes, apart from the agent's: titled and
+/// keyed in the destination's colour
+pub struct Look {
+    pub accent: Color,
+}
+
+impl Look {
+    const TEXT: Color = Color::Rgb(0xe0, 0xe2, 0xea);
+    const DIM: Color = Color::Rgb(0x8a, 0x90, 0x9c);
+
+    /// The box's frame, titled with name
+    pub fn frame(&self, name: &str) -> Profile {
+        Profile {
+            name: name.to_string(),
+            border: self.accent,
+            text: Self::TEXT,
+            glyph: String::new(),
+            working: String::new(),
+            mascot_image_id: None,
+        }
+    }
+
+    pub fn text(&self) -> Style {
+        Style::default().fg(Self::TEXT)
+    }
+
+    pub fn dim(&self) -> Style {
+        Style::default().fg(Self::DIM)
+    }
+
+    pub fn key(&self) -> Style {
+        Style::default().fg(self.accent)
+    }
+
+    /// The keys a box takes, each with what it does: `Esc close   Enter update`
+    pub fn hints(&self, hints: &[(&str, &str)]) -> Line<'static> {
+        Line::from(
+            hints
+                .iter()
+                .flat_map(|(k, d)| [Span::styled(k.to_string(), self.key()), Span::styled(format!(" {d}   "), self.dim())])
+                .collect::<Vec<_>>(),
+        )
+    }
+}
+
+/// A box that takes the keys until it closes, centred over the content
+/// with everything behind it faded (`screen`: the whole of it, header and
+/// footer included)
+pub fn dialog(
+    buf: &mut Buffer,
+    screen: Rect,
+    content: Rect,
+    colors: ((u8, u8, u8), (u8, u8, u8)),
+    look: &Look,
+    title: &str,
+    lines: &[Line],
+) {
+    backdrop(buf, screen, colors);
+    draw_at(buf, content, Place::Center, &look.frame(title), None, lines, 30, Some(72), None);
+}
+
 /// Where text breaks to fit width columns, the rows after the first
 /// indented by hang: each row's byte range. It breaks after a space, which
 /// may hang past the edge, and inside a word too long for a row; never

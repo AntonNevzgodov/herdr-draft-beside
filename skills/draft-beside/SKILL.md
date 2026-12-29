@@ -64,6 +64,7 @@ Markdown drafts (Linear, GitHub, Notion, prompt, markdown) and Slack drafts open
 - `[draft] saved "<name>"`: the user saved and wants you to look. It can say what changed since your last look, `[draft] saved "<name>": lines 12-15, 40 changed (diff in .<name>.diff)`, or that nothing did, `…: no changes since your last look`.
 - `[draft] ask "<name>" <where> («<quote>»): <request>`: about that passage. Positions can shift, so find it by the quote (lines joined with ` ⏎ `).
 - `[draft] note "<name>": <request>`: about the whole draft.
+- `[draft] killed "<name>": …` / `[draft] closed "<name>": …`: the user closed the draft's editor, deleting the draft or keeping it. Nothing to do and no reply file: acknowledge in a few words at most, and don't reopen it.
 
 An ask or note can carry the changes since your last look before its colon: `[draft] note "<name>" [lines 3-4 changed, diff in .<name>.diff]: <request>`. `.<name>.diff` sits next to the draft: a unified diff of the user's edits since your last look.
 

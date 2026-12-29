@@ -1,6 +1,6 @@
-// Keys that edit text, read alike in the draft and in the boxes' inputs,
-// and the boxes' input itself: one line of text under a "› " prompt,
-// wrapped to its box.
+// Keys that edit text and the mouse selecting it, alike in the draft and
+// in the boxes' inputs, and the boxes' input itself: one line of text
+// under a "› " prompt, wrapped to its box.
 use crate::app::SELECTION;
 use crate::boxes::{wrap, wrap_line};
 use crate::clipboard::{copy, paste};
@@ -156,6 +156,70 @@ fn target(doc: &Doc, m: Motion, select: bool) -> Option<Pos> {
     })
 }
 
+/// How soon after a press another on the same line makes it a double or
+/// triple click
+const MULTI_CLICK: Duration = Duration::from_millis(400);
+
+/// Selecting with the mouse: a press places the cursor, a second or third
+/// quick one on the same line selects the word or the line, and a drag
+/// from it grows the selection by that unit, keeping what the press took
+#[derive(Default)]
+pub struct Selecting {
+    /// The last press: when, where, and which of a run of quick ones
+    last: Option<(Instant, Pos, u8)>,
+    /// While the button is down: its unit (1 a character, 2 a word, 3 a
+    /// line) and what the press selected
+    held: Option<(u8, Pos, Pos)>,
+}
+
+impl Selecting {
+    pub fn press(&mut self, doc: &mut Doc, p: Pos) {
+        let n = match self.last {
+            Some((t, q, n)) if q.line == p.line && t.elapsed() < MULTI_CLICK => n % 3 + 1,
+            _ => 1,
+        };
+        self.last = Some((Instant::now(), p, n));
+        let (a, b) = match n {
+            2 => doc.word_at(p),
+            3 => (Pos::new(p.line, 0), Pos::new(p.line, doc.lines[p.line].len())),
+            _ => (p, p),
+        };
+        doc.anchor = Some(a);
+        doc.cursor = b;
+        doc.keep_notes_whole();
+        self.held = Some((n, a, doc.cursor));
+    }
+
+    /// Whether the button went down here and is still down
+    pub fn held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The pointer at p with the button down: the selection grows to it
+    pub fn drag(&mut self, doc: &mut Doc, p: Pos) {
+        let Some((unit, s0, s1)) = self.held else { return };
+        let (anchor, cursor) = match unit {
+            2 => {
+                let (a, b) = doc.word_at(p);
+                if p < s0 { (s1, a) } else { (s0, b.max(s1)) }
+            }
+            3 if p.line < s0.line => (s1, Pos::new(p.line, 0)),
+            3 => (s0, Pos::new(p.line, doc.lines[p.line].len())),
+            _ => (s0, p),
+        };
+        doc.anchor = Some(anchor);
+        doc.cursor = cursor;
+        doc.keep_notes_whole();
+    }
+
+    /// The button up: a selection of nothing is none
+    pub fn release(&mut self, doc: &mut Doc) {
+        if self.held.take().is_some() && doc.anchor == Some(doc.cursor) {
+            doc.anchor = None;
+        }
+    }
+}
+
 const PROMPT: &str = "› ";
 const PROMPT_W: usize = 2;
 
@@ -168,10 +232,7 @@ pub struct Field {
     width: usize,
     at: Option<(u16, u16)>,
     goal: Option<usize>,
-    /// The last press in it, for a double click; and whether the button
-    /// went down in it and is still down
-    click: Option<(Instant, Pos)>,
-    dragging: bool,
+    select: Selecting,
 }
 
 impl Field {
@@ -182,7 +243,7 @@ impl Field {
         if selected {
             doc.anchor = Some(Pos::new(0, 0));
         }
-        Field { doc, width: usize::MAX, at: None, goal: None, click: None, dragging: false }
+        Field { doc, width: usize::MAX, at: None, goal: None, select: Selecting::default() }
     }
 
     pub fn text(&self) -> &str {
@@ -289,9 +350,8 @@ impl Field {
         Position::new(x + cursor.1 as u16, y + cursor.0 as u16)
     }
 
-    /// The left button: a press in the input places the cursor (a second
-    /// one quickly selects the word), and a drag from there selects. False
-    /// when it's none of its business.
+    /// The left button, selecting as in the draft (`Selecting`) from a
+    /// press in the input. False when it's none of its business.
     pub fn mouse(&mut self, m: &MouseEvent) -> bool {
         let Some((x, y)) = self.at else { return false };
         let rows = self.rows();
@@ -300,27 +360,11 @@ impl Field {
         let p = Pos::new(0, self.offset_at(&rows, r, m.column.saturating_sub(x) as usize));
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) if over => {
-                let double = self.click.is_some_and(|(t, q)| q == p && t.elapsed() < Duration::from_millis(400));
-                if double {
-                    let (a, b) = self.doc.word_at(p);
-                    self.doc.anchor = Some(a);
-                    self.doc.cursor = b;
-                    self.click = None;
-                } else {
-                    self.doc.anchor = Some(p);
-                    self.doc.cursor = p;
-                    self.click = Some((Instant::now(), p));
-                }
-                self.dragging = true;
+                self.select.press(&mut self.doc, p);
                 self.goal = None;
             }
-            MouseEventKind::Drag(MouseButton::Left) if self.dragging => self.doc.cursor = p,
-            MouseEventKind::Up(MouseButton::Left) if self.dragging => {
-                self.dragging = false;
-                if self.doc.anchor == Some(self.doc.cursor) {
-                    self.doc.anchor = None;
-                }
-            }
+            MouseEventKind::Drag(MouseButton::Left) if self.select.held() => self.select.drag(&mut self.doc, p),
+            MouseEventKind::Up(MouseButton::Left) if self.select.held() => self.select.release(&mut self.doc),
             _ => return false,
         }
         true
@@ -406,6 +450,30 @@ mod tests {
         press(&mut f, KeyCode::Home, KeyModifiers::NONE);
         press(&mut f, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(f.text(), "twoone ");
+    }
+
+    #[test]
+    fn a_drag_after_a_double_or_triple_click_grows_by_words_or_the_line() {
+        let mut f = Field::new("one two three four", false);
+        let at = f.lines(10, Style::default()).1;
+        f.placed(10, 5, at);
+        let ev = |kind, column, row| MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+        let (down, drag, up) = (MouseEventKind::Down(MouseButton::Left), MouseEventKind::Drag(MouseButton::Left), MouseEventKind::Up(MouseButton::Left));
+        // rows "› one two " and "  three ", "  four"; "two" from column 16
+        f.mouse(&ev(down, 17, 5));
+        f.mouse(&ev(up, 17, 5));
+        f.mouse(&ev(down, 17, 5));
+        assert_eq!(f.doc.selected_text().as_deref(), Some("two"));
+        f.mouse(&ev(drag, 14, 6));
+        assert_eq!(f.doc.selected_text().as_deref(), Some("two three"));
+        f.mouse(&ev(drag, 12, 5));
+        assert_eq!(f.doc.selected_text().as_deref(), Some("one two"), "back past the word, it stays selected");
+        f.mouse(&ev(up, 12, 5));
+        f.mouse(&ev(down, 17, 5));
+        assert_eq!(f.doc.selected_text().as_deref(), Some("one two three four"), "a third press: the line");
+        f.mouse(&ev(drag, 12, 7));
+        f.mouse(&ev(up, 12, 7));
+        assert_eq!(f.doc.selected_text().as_deref(), Some("one two three four"));
     }
 
     #[test]

@@ -39,6 +39,10 @@ Send each with `herdr agent prompt "$DRAFT_AGENT_PANE" "<message>"`, after `herd
 | Explicit save | `[draft] saved "<name>"` |
 | Selection + ask key | `[draft] ask "<name>" <where> («<quote>»): <request>` |
 | Ask key, no selection | `[draft] note "<name>": <request>` |
+| Closed, draft deleted | `[draft] killed "<name>": the user closed its editor and deleted the draft and the files beside it; no reply needed` |
+| Closed, draft kept | `[draft] closed "<name>": the user closed its editor and kept the draft; no reply needed` |
+
+The editor's quit key asks how to close: kill (delete the draft, `.<name>.reply` and `.<name>.diff`) or keep (save, then end). The closing message is sent once, as the editor ends; one the agent can't take then (blocked, starting) is dropped, not retried.
 
 - `<name>` is the file name without `.md`.
 - `<where>` is the selection's place: `line L:C1-C2` within one line, `lines L1:C1-L2:C2` across lines (columns count characters, from 1, ends inclusive). A client that only selects whole lines may send `lines A-B`.

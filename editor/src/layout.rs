@@ -18,6 +18,7 @@ const CODE_BG: Color = Color::Rgb(0x2a, 0x2d, 0x36);
 const BLOCK_BG: Color = Color::Rgb(0x23, 0x26, 0x2e);
 const WRONG: Color = Color::Rgb(0xff, 0x5f, 0x5f);
 const MENTION: Color = Color::Rgb(0x87, 0xd7, 0xff);
+const DONE: Color = Color::Rgb(0x8e, 0xc0, 0x7c);
 
 fn callout_look(c: Callout) -> (&'static str, Color) {
     match c {
@@ -379,7 +380,7 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
         }
         _ => {
             // Text: quote bars, then the list marker as a bullet (or its
-            // number), a task box, then the text
+            // number) or a task's box, then the text
             let mut lead = bars.clone();
             let mut start = info.quote_end;
             let mut base = Style::default();
@@ -397,18 +398,30 @@ pub fn line_rows(ctx: &Ctx, idx: usize, raw: bool) -> Vec<Row> {
                 if !indent.is_empty() {
                     lead.push(Atom::deco(indent, Style::default()));
                 }
-                let mark = if m.ordered {
-                    text[m.start..m.end].trim_end().to_string()
-                } else {
-                    bullet(m.depth).to_string()
+                let task = info.task.filter(|t| t.0 == m.end);
+                let task_box = |checked: bool| {
+                    let (icon, color) = if checked { ("󰱒 ", DONE) } else { ("󰄱 ", DIM) };
+                    Atom::deco(icon, Style::default().fg(color))
                 };
-                let pad = (m.end - m.start).saturating_sub(mark.width()).max(1);
-                lead.push(Atom::deco(&format!("{mark}{}", " ".repeat(pad)), Style::default().fg(DIM)));
-                start = m.end;
-                if let Some((a, b, checked)) = info.task {
-                    if a == start {
-                        lead.push(Atom::deco(if checked { "☑ " } else { "☐ " }, Style::default().fg(DIM)));
+                match task {
+                    // a task's box stands in for its bullet
+                    Some((_, b, checked)) if !m.ordered => {
+                        lead.push(task_box(checked));
                         start = (b + 1).min(len);
+                    }
+                    _ => {
+                        let mark = if m.ordered {
+                            text[m.start..m.end].trim_end().to_string()
+                        } else {
+                            bullet(m.depth).to_string()
+                        };
+                        let pad = (m.end - m.start).saturating_sub(mark.width()).max(1);
+                        lead.push(Atom::deco(&format!("{mark}{}", " ".repeat(pad)), Style::default().fg(DIM)));
+                        start = m.end;
+                        if let Some((_, b, checked)) = task {
+                            lead.push(task_box(checked));
+                            start = (b + 1).min(len);
+                        }
                     }
                 }
             }
@@ -742,6 +755,16 @@ mod tests {
     fn a_callout_shows_its_icon_and_label_not_its_marker() {
         let rows = rows_of(&["> [!NOTE]", "> body"], 0, 40, false);
         assert_eq!(text(&rows[0]), "▎ 󰋽 Note");
+    }
+
+    #[test]
+    fn a_task_shows_its_box_in_place_of_its_bullet() {
+        let lines = ["- [x] done and long enough to wrap", "- [ ] open", "1. [ ] numbered"];
+        let done = rows_of(&lines, 0, 20, false);
+        assert_eq!(text(&done[0]), "󰱒 done and long");
+        assert!(text(&done[1]).starts_with("  enough"), "{:?}", text(&done[1]));
+        assert_eq!(text(&rows_of(&lines, 1, 40, false)[0]), "󰄱 open");
+        assert_eq!(text(&rows_of(&lines, 2, 40, false)[0]), "1. 󰄱 numbered");
     }
 
     #[test]

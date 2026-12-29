@@ -69,6 +69,44 @@ pub fn parse_colors(reply: &str) -> (Option<Rgb>, Option<Rgb>) {
     (find("10"), find("11"))
 }
 
+/// What the backend writes to: each frame held until it's flushed, then
+/// sent in one write as a synchronized update (mode 2026), which a terminal
+/// that knows it paints whole. A frame that sets the cursor's visibility
+/// (ratatui's do, last) hides it first, so a terminal that paints part way
+/// through doesn't show it hopping over the cells being written.
+pub struct Frames<W: std::io::Write> {
+    out: W,
+    buf: Vec<u8>,
+}
+
+impl<W: std::io::Write> Frames<W> {
+    pub fn new(out: W) -> Self {
+        Frames { out, buf: Vec::new() }
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for Frames<W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(b);
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            let frame = std::mem::take(&mut self.buf);
+            let mut all = Vec::with_capacity(frame.len() + 20);
+            all.extend_from_slice(b"\x1b[?2026h");
+            if frame.windows(5).any(|w| w == b"\x1b[?25") {
+                all.extend_from_slice(b"\x1b[?25l");
+            }
+            all.extend_from_slice(&frame);
+            all.extend_from_slice(b"\x1b[?2026l");
+            self.out.write_all(&all)?;
+        }
+        self.out.flush()
+    }
+}
+
 pub struct NoClear<B: Backend> {
     inner: B,
     cleared: bool,
@@ -178,6 +216,24 @@ mod tests {
         let shown = term.backend().inner.buffer().clone();
         assert_eq!(shown[(0, 0)].symbol(), " ", "the old text is overwritten by the new frame's blanks");
         assert_eq!(shown[(0, 1)].symbol(), "n");
+    }
+
+    #[test]
+    fn a_frame_goes_out_whole_with_the_cursor_hidden_while_it_is_written() {
+        use std::io::Write;
+        let mut f = Frames::new(Vec::new());
+        f.write_all(b"\x1b[1;1Hab\x1b[5;1Hcd").unwrap();
+        assert!(f.out.is_empty(), "nothing before the flush");
+        f.write_all(b"\x1b[?25h\x1b[2;3H").unwrap();
+        f.flush().unwrap();
+        assert_eq!(f.out, b"\x1b[?2026h\x1b[?25l\x1b[1;1Hab\x1b[5;1Hcd\x1b[?25h\x1b[2;3H\x1b[?2026l");
+        f.out.clear();
+        f.write_all(b"\x1b]52;c;eA==\x07").unwrap();
+        f.flush().unwrap();
+        assert_eq!(f.out, b"\x1b[?2026h\x1b]52;c;eA==\x07\x1b[?2026l", "the cursor left alone without a frame's");
+        f.out.clear();
+        f.flush().unwrap();
+        assert!(f.out.is_empty());
     }
 
     #[test]

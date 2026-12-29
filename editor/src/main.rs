@@ -150,7 +150,7 @@ fn main() -> io::Result<()> {
         ratatui::restore();
         hook(info);
     }));
-    let mut terminal = ratatui::Terminal::new(term::NoClear::new(ratatui::backend::CrosstermBackend::new(stdout())))?;
+    let mut terminal = ratatui::Terminal::new(term::NoClear::new(ratatui::backend::CrosstermBackend::new(term::Frames::new(stdout()))))?;
     // clicks, drags and the wheel; not every pointer move, which would wake
     // the editor for nothing
     let _ = stdout().write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");

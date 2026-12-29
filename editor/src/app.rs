@@ -7,10 +7,10 @@ use crate::extras::Extra;
 use crate::mascot::Mascot;
 use crate::term::NoClear;
 use crate::doc::{Doc, Pos};
-use crate::edit::{Edit, Field, Motion};
+use crate::edit::{Edit, Field, Motion, Selecting};
 use crate::highlight::Highlighter;
 use crate::layout::{Atom, block_width, cursor_xy, hbar_offset, hbar_thumb, hit, line_rows, table_rows, Ctx, Row, DIM, NOTE_COLORS};
-use crate::md::{analyze, analyze_as, Analysis, Dialect, Flags, Kind};
+use crate::md::{analyze, analyze_as, heading_anchors, Analysis, Dialect, Flags, Kind};
 use crate::meta::{self, Meta};
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -57,6 +57,22 @@ const THUMB: Color = Color::Rgb(0xe0, 0xe2, 0xea);
 
 pub const SELECTION: Color = Color::Rgb(0x3b, 0x4b, 0x6b);
 const SCROLL_STEP: usize = 1;
+/// How often a drag past the view's top or bottom scrolls it
+const DRAG_SCROLL: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Closed {
+    Killed,
+    Kept,
+}
+
+/// The pointer while the button is down in the draft
+struct Drag {
+    /// The pointer's last cell
+    at: (u16, u16),
+    /// When the view next scrolls toward a pointer past its edge
+    scroll_at: Instant,
+}
 
 pub struct App {
     doc: Doc,
@@ -75,7 +91,13 @@ pub struct App {
     /// Each content row on screen: its line and row within that line
     screen: Vec<(usize, usize)>,
     origin: (u16, u16),
-    click: Option<(Instant, Pos, u8)>,
+    select: Selecting,
+    drag: Option<Drag>,
+    /// Ctrl+Q's box asks to kill or hide the draft
+    quitting: bool,
+    /// How the draft was closed, for the agent to hear: killed (its files
+    /// deleted) or kept
+    closed: Option<Closed>,
     /// The text as last read from or written to disk
     base: String,
     synced: u64,
@@ -90,6 +112,9 @@ pub struct App {
     save_retry: Option<Instant>,
     save_error: Option<String>,
     toast: Option<(String, Instant)>,
+    /// The links a Ctrl+click opened, for the tests to read
+    #[cfg(test)]
+    opened: Vec<String>,
     quit: bool,
     /// The rows of every line, kept until the text, the width or the raw
     /// line changes: laying out the whole draft is the costly part
@@ -399,7 +424,10 @@ impl App {
             height: 24,
             screen: Vec::new(),
             origin: (0, 0),
-            click: None,
+            select: Selecting::default(),
+            drag: None,
+            quitting: false,
+            closed: None,
             base: text.replace("\r\n", "\n"),
             synced: 0,
             last_edit: Instant::now(),
@@ -410,6 +438,8 @@ impl App {
             save_retry: None,
             save_error: None,
             toast: None,
+            #[cfg(test)]
+            opened: Vec::new(),
             quit: false,
             layout: RefCell::new(None),
             pending_scroll: 0,
@@ -749,6 +779,41 @@ impl App {
         self.update = None;
         self.relaunch = Some(editor);
         self.quit = true;
+    }
+
+    /// Ends the editor, the draft killed or kept
+    fn close(&mut self, how: Closed) {
+        self.quitting = false;
+        self.closed = Some(how);
+        self.quit = true;
+    }
+
+    /// What the agent hears when the user closes the draft: nothing for it
+    /// to answer
+    fn closed_message(&self, how: Closed) -> String {
+        let name = self.name();
+        match how {
+            Closed::Killed => format!("[draft] killed \"{name}\": the user closed its editor and deleted the draft and the files beside it; no reply needed"),
+            Closed::Kept => format!("[draft] closed \"{name}\": the user closed its editor and kept the draft; no reply needed"),
+        }
+    }
+
+    /// The draft's end once the loop stops: killed, its files deleted;
+    /// otherwise saved. The agent is told how it was closed, if it can take
+    /// a prompt now: the editor doesn't stay to retry.
+    fn finish(&mut self) {
+        if self.closed == Some(Closed::Killed) {
+            let _ = fs::remove_file(&self.path);
+            let _ = fs::remove_file(reply_path(&self.path));
+            let _ = fs::remove_file(self.path.with_file_name(format!(".{}.diff", self.name())));
+        } else {
+            self.save_now();
+        }
+        let Some(how) = self.closed else { return };
+        let msg = self.closed_message(how);
+        if let Some(a) = self.agent.as_ref().filter(|a| a.linked()) {
+            a.send_now(&msg);
+        }
     }
 
     /// Stops following the agent, before the editor ends or reopens
@@ -1308,6 +1373,129 @@ impl App {
 
     // ── drawing ───────────────────────────────────────────────────────────
 
+    /// The box taking the keys, if one is open: its title and lines, for
+    /// content this wide. The first open of: closing the draft, the
+    /// editor's update, the extras, the keybinds.
+    fn dialog(&self, look: &boxes::Look, agent: &str, width: usize) -> Option<(&'static str, Vec<Line<'static>>)> {
+        let (white, dim, key) = (look.text(), look.dim(), look.key());
+        let say = |s: String, style: Style| Line::from(Span::styled(s, style));
+        // a progress bar and its label on one row, however narrow the pane
+        let inner = width.saturating_sub(6).min(72);
+        let bar = |filled: usize, width: usize, label: String| {
+            Line::from(vec![
+                Span::styled("━".repeat(filled), key),
+                Span::styled("━".repeat(width - filled), Style::default().fg(LINE)),
+                Span::styled(label, dim),
+            ])
+        };
+        if self.quitting {
+            let choice = |k: &str, what: &str, how: &str| {
+                Line::from(vec![Span::styled(format!("{k}  "), key), Span::styled(format!("{what} "), white), Span::styled(how.to_string(), dim)])
+            };
+            let lines = vec![
+                choice("Q", "Kill", "delete the draft and its files"),
+                choice("H", "Hide", "close the editor, keep the draft"),
+                Line::default(),
+                look.hints(&[("Esc", "cancel")]),
+            ];
+            return Some(("Close", lines));
+        }
+        if let Some(u) = &self.update {
+            let have = crate::update::VERSION;
+            let lines = match u {
+                Update::Ask { version, rebuild: true } => vec![
+                    say(format!("The editor is {have}, the plugin {version}."), white),
+                    say("Build it again: cargo build --release in editor/, then reopen the draft.".into(), dim),
+                    Line::default(),
+                    look.hints(&[("Esc", "close")]),
+                ],
+                Update::Ask { version, rebuild: false } => vec![
+                    say(format!("The editor is {have}, the plugin {version}."), white),
+                    say(format!("Update the editor to {version}? The draft reopens in it."), dim),
+                    Line::default(),
+                    look.hints(&[("Enter", "update"), ("Esc", "not now")]),
+                ],
+                Update::Downloading { version, progress, .. } => {
+                    let p = *progress.lock().unwrap();
+                    let w = inner.saturating_sub(2 + crate::update::bar(p, 0).1.chars().count()).clamp(4, 36);
+                    let (filled, label) = crate::update::bar(p, w);
+                    vec![say(format!("Downloading the editor {version}…"), white), Line::default(), bar(filled, w, format!("  {label}"))]
+                }
+                Update::Failed { version, error } => vec![
+                    say(format!("Couldn't update the editor to {version}: {error}"), white),
+                    Line::default(),
+                    look.hints(&[("Enter", "try again"), ("Esc", "close")]),
+                ],
+            };
+            return Some(("Update", lines));
+        }
+        if let Some(o) = &self.extras {
+            let (green, red) = (Style::default().fg(Color::Rgb(0x7f, 0xc9, 0x7f)), Style::default().fg(Color::Rgb(0xe0, 0x6c, 0x75)));
+            let w = o.items.iter().map(|e| e.label(agent).chars().count()).max().unwrap_or(0);
+            let mut lines = Vec::new();
+            match self.extras_work.as_ref().map(|w| w.lock().unwrap()) {
+                None => {
+                    lines.push(say("Set up the extras?".into(), white));
+                    lines.push(say("Downloaded onto this machine. You won't be asked again.".into(), dim));
+                    lines.push(Line::default());
+                    for (i, e) in o.items.iter().enumerate() {
+                        let (dot, dot_style, row) = if o.ticked[i] { ("●", green, white) } else { ("○", white, dim) };
+                        lines.push(Line::from(vec![
+                            Span::styled(if i == o.current { "› " } else { "  " }, key),
+                            Span::styled(format!("{dot} "), dot_style),
+                            Span::styled(format!("{:<w$}", e.label(agent)), row),
+                        ]));
+                    }
+                    lines.push(Line::default());
+                    lines.push(look.hints(&[("↑↓", "move"), ("Space", "toggle"), ("Enter", "download"), ("Esc", "no thanks")]));
+                }
+                Some(work) => {
+                    let failed = work.results.iter().any(|(_, r)| r.is_err());
+                    let title = match (work.finished, failed) {
+                        (false, _) => "Setting up the extras…",
+                        (true, false) => "The extras are set up.",
+                        (true, true) => "Some extras couldn't be set up.",
+                    };
+                    lines.push(say(title.into(), white));
+                    lines.push(Line::default());
+                    for (i, e) in o.items.iter().enumerate() {
+                        let label = Span::styled(format!("{:<w$}", e.label(agent)), if o.ticked[i] { white } else { dim });
+                        let result = work.results.iter().find(|(r, _)| r == e).map(|(_, r)| r);
+                        let (mark, note) = match (o.ticked[i], result) {
+                            (false, _) => (Span::styled("–", dim), Span::styled("skipped", dim)),
+                            (true, Some(Ok(said))) => (Span::styled("✓", green), Span::styled(said.clone(), dim)),
+                            (true, Some(Err(why))) => (Span::styled("✗", red), Span::styled(why.clone(), red)),
+                            (true, None) if work.current == Some(*e) => (Span::styled("›", key), Span::styled(work.now.clone(), dim)),
+                            (true, None) => (Span::styled("·", dim), Span::styled("waiting", dim)),
+                        };
+                        lines.push(Line::from(vec![Span::raw("  "), mark, Span::raw(" "), label, Span::raw("  "), note]));
+                    }
+                    lines.push(Line::default());
+                    let w = inner.saturating_sub(5).clamp(4, 48);
+                    let (filled, pct) = match work.total {
+                        0 => (w, 100),
+                        t => (work.done * w / t, work.done * 100 / t),
+                    };
+                    lines.push(bar(filled, w, format!(" {pct:>3}%")));
+                    lines.push(Line::default());
+                    lines.push(match (work.finished, failed) {
+                        (false, _) => look.hints(&[("Esc", "hide; it carries on")]),
+                        (true, false) => say("Showing them now.".into(), dim),
+                        (true, true) => look.hints(&[("Enter", "close"), ("Esc", "close")]),
+                    });
+                }
+            }
+            return Some(("Extras", lines));
+        }
+        if self.help {
+            let keys = help_lines(agent);
+            let w = keys.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0) + 2;
+            let lines = keys.iter().map(|(k, d)| Line::from(vec![Span::styled(format!("{k:<w$}"), key), Span::styled(d.clone(), white)])).collect();
+            return Some(("Keybinds", lines));
+        }
+        None
+    }
+
     fn draw(&mut self, f: &mut Frame) {
         self.cursor_at = None;
         let area = f.area();
@@ -1461,177 +1649,19 @@ impl App {
         });
         let text = Style::default().fg(profile.text);
         self.mascot_next = None;
-        if let Some(u) = &self.update {
-            let look = crate::agent::Profile {
-                name: "Update".into(),
-                border: self.dest_color(),
-                text: Color::Rgb(0xe0, 0xe2, 0xea),
-                glyph: String::new(),
-                working: String::new(),
-                mascot_image_id: None,
-            };
-            let (white, dim) = (Style::default().fg(look.text), Style::default().fg(Color::Rgb(0x8a, 0x90, 0x9c)));
-            let key = Style::default().fg(look.border);
-            let hints = |h: &[(&str, &str)]| -> Line<'static> {
-                Line::from(h.iter().flat_map(|(k, d)| [Span::styled(k.to_string(), key), Span::styled(format!(" {d}   "), dim)]).collect::<Vec<_>>())
-            };
-            let have = crate::update::VERSION;
-            let mut lines = vec![];
-            match u {
-                Update::Ask { version, rebuild } => {
-                    lines.push(Line::from(Span::styled(format!("The editor is {have}, the plugin {version}."), white)));
-                    if *rebuild {
-                        lines.push(Line::from(Span::styled("Build it again: cargo build --release in editor/, then reopen the draft.", dim)));
-                        lines.push(Line::default());
-                        lines.push(hints(&[("Esc", "close")]));
-                    } else {
-                        lines.push(Line::from(Span::styled(format!("Update the editor to {version}? The draft reopens in it."), dim)));
-                        lines.push(Line::default());
-                        lines.push(hints(&[("Enter", "update"), ("Esc", "not now")]));
-                    }
-                }
-                Update::Downloading { version, progress, .. } => {
-                    let p = *progress.lock().unwrap();
-                    // the bar and its label on one row of the box, however
-                    // narrow the pane
-                    let inner = (content.width as usize).saturating_sub(6).min(72);
-                    let width = inner.saturating_sub(2 + crate::update::bar(p, 0).1.chars().count()).clamp(4, 36);
-                    let (filled, label) = crate::update::bar(p, width);
-                    lines.push(Line::from(Span::styled(format!("Downloading the editor {version}…"), white)));
-                    lines.push(Line::default());
-                    lines.push(Line::from(vec![
-                        Span::styled("━".repeat(filled), Style::default().fg(look.border)),
-                        Span::styled("━".repeat(width - filled), Style::default().fg(LINE)),
-                        Span::styled(format!("  {label}"), dim),
-                    ]));
-                }
-                Update::Failed { version, error } => {
-                    lines.push(Line::from(Span::styled(format!("Couldn't update the editor to {version}: {error}"), white)));
-                    lines.push(Line::default());
-                    lines.push(hints(&[("Enter", "try again"), ("Esc", "close")]));
-                }
-            }
-            boxes::draw_at(f.buffer_mut(), content, Place::Center, &look, None, &lines, 30, Some(72), None);
+        // a box that takes the keys: over everything, the rest faded
+        let look = boxes::Look { accent: self.dest_color() };
+        if let Some((title, lines)) = self.dialog(&look, &profile.name, content.width as usize) {
+            boxes::dialog(f.buffer_mut(), area, content, self.colors, &look, title, &lines);
             return;
         }
-        if let Some(o) = &self.extras {
-            let look = crate::agent::Profile {
-                name: "Extras".into(),
-                border: self.dest_color(),
-                text: Color::Rgb(0xe0, 0xe2, 0xea),
-                glyph: String::new(),
-                working: String::new(),
-                mascot_image_id: None,
-            };
-            let (white, dim) = (Style::default().fg(look.text), Style::default().fg(Color::Rgb(0x8a, 0x90, 0x9c)));
-            let (green, red) = (Style::default().fg(Color::Rgb(0x7f, 0xc9, 0x7f)), Style::default().fg(Color::Rgb(0xe0, 0x6c, 0x75)));
-            let key = Style::default().fg(look.border);
-            let hints = |h: &[(&str, &str)]| -> Line<'static> {
-                Line::from(h.iter().flat_map(|(k, d)| [Span::styled(k.to_string(), key), Span::styled(format!(" {d}   "), dim)]).collect::<Vec<_>>())
-            };
-            let w = o.items.iter().map(|e| e.label(&profile.name).chars().count()).max().unwrap_or(0);
-            let mut lines = Vec::new();
-            match self.extras_work.as_ref().map(|w| w.lock().unwrap()) {
-                None => {
-                    lines.push(Line::from(Span::styled("Set up the extras?", white)));
-                    lines.push(Line::from(Span::styled("Downloaded onto this machine. You won't be asked again.", dim)));
-                    lines.push(Line::default());
-                    for (i, e) in o.items.iter().enumerate() {
-                        let (dot, dot_style, row) = if o.ticked[i] { ("●", green, white) } else { ("○", white, dim) };
-                        lines.push(Line::from(vec![
-                            Span::styled(if i == o.current { "› " } else { "  " }, key),
-                            Span::styled(format!("{dot} "), dot_style),
-                            Span::styled(format!("{:<w$}", e.label(&profile.name)), row),
-                        ]));
-                    }
-                    lines.push(Line::default());
-                    lines.push(hints(&[("↑↓", "move"), ("Space", "toggle"), ("Enter", "download"), ("Esc", "no thanks")]));
-                }
-                Some(work) => {
-                    let failed = work.results.iter().any(|(_, r)| r.is_err());
-                    let title = match (work.finished, failed) {
-                        (false, _) => "Setting up the extras…",
-                        (true, false) => "The extras are set up.",
-                        (true, true) => "Some extras couldn't be set up.",
-                    };
-                    lines.push(Line::from(Span::styled(title, white)));
-                    lines.push(Line::default());
-                    for (i, e) in o.items.iter().enumerate() {
-                        let label = Span::styled(format!("{:<w$}", e.label(&profile.name)), if o.ticked[i] { white } else { dim });
-                        let result = work.results.iter().find(|(r, _)| r == e).map(|(_, r)| r);
-                        let (mark, note) = match (o.ticked[i], result) {
-                            (false, _) => (Span::styled("–", dim), Span::styled("skipped", dim)),
-                            (true, Some(Ok(said))) => (Span::styled("✓", green), Span::styled(said.clone(), dim)),
-                            (true, Some(Err(why))) => (Span::styled("✗", red), Span::styled(why.clone(), red)),
-                            (true, None) if work.current == Some(*e) => (Span::styled("›", key), Span::styled(work.now.clone(), dim)),
-                            (true, None) => (Span::styled("·", dim), Span::styled("waiting", dim)),
-                        };
-                        lines.push(Line::from(vec![Span::raw("  "), mark, Span::raw(" "), label, Span::raw("  "), note]));
-                    }
-                    lines.push(Line::default());
-                    // the bar and its percentage on one row, however narrow
-                    // the pane
-                    let inner = (content.width as usize).saturating_sub(6).min(72);
-                    let width = inner.saturating_sub(5).clamp(4, 48);
-                    let (filled, pct) = match work.total {
-                        0 => (width, 100),
-                        t => (work.done * width / t, work.done * 100 / t),
-                    };
-                    lines.push(Line::from(vec![
-                        Span::styled("━".repeat(filled), key),
-                        Span::styled("━".repeat(width - filled), Style::default().fg(LINE)),
-                        Span::styled(format!(" {pct:>3}%"), dim),
-                    ]));
-                    lines.push(Line::default());
-                    lines.push(match (work.finished, failed) {
-                        (false, _) => hints(&[("Esc", "hide; it carries on")]),
-                        (true, false) => Line::from(Span::styled("Showing them now.", dim)),
-                        (true, true) => hints(&[("Enter", "close"), ("Esc", "close")]),
-                    });
-                }
-            }
-            boxes::backdrop(f.buffer_mut(), area, self.colors);
-            boxes::draw_at(f.buffer_mut(), content, Place::Center, &look, None, &lines, 30, Some(72), None);
-            return;
-        }
-        if self.help {
-            let look = crate::agent::Profile {
-                name: "Keybinds".into(),
-                border: self.dest_color(),
-                text: Color::Rgb(0xe0, 0xe2, 0xea),
-                glyph: String::new(),
-                working: String::new(),
-                mascot_image_id: None,
-            };
-            let keys = help_lines(&profile.name);
-            let w = keys.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0) + 2;
-            let lines: Vec<Line> = keys
-                .iter()
-                .map(|(k, d)| {
-                    Line::from(vec![
-                        Span::styled(format!("{k:<w$}"), Style::default().fg(look.border)),
-                        Span::styled(d.clone(), Style::default().fg(look.text)),
-                    ])
-                })
-                .collect();
-            boxes::draw_at(f.buffer_mut(), content, Place::Center, &look, None, &lines, 30, Some(72), None);
-            return;
-        }
-        if self.find.is_some() {
-            let look = crate::agent::Profile {
-                name: "Find".into(),
-                border: self.dest_color(),
-                text: Color::Rgb(0xe0, 0xe2, 0xea),
-                glyph: String::new(),
-                working: String::new(),
-                mascot_image_id: None,
-            };
-            let fd = self.find.as_mut().unwrap();
+        if let Some(fd) = self.find.as_mut() {
             let width = boxes::max_width(content).min(34) - 4;
-            let (lines, at) = fd.field.lines(width, Style::default().fg(look.text));
+            let (lines, at) = fd.field.lines(width, look.text());
             let count = format!("{}/{}", fd.count.0, fd.count.1);
+            let frame = look.frame("Find");
             let (x, y, _) =
-                boxes::draw_at(f.buffer_mut(), content, Place::TopRight, &look, Some(&count), &lines, width, Some(width), None);
+                boxes::draw_at(f.buffer_mut(), content, Place::TopRight, &frame, Some(&count), &lines, width, Some(width), None);
             let cursor = fd.field.placed(x, y, at);
             self.show_cursor(f, cursor);
             return;
@@ -1787,13 +1817,24 @@ impl App {
         let cmd = ctrl || m.contains(KeyModifiers::SUPER);
         let shift = m.contains(KeyModifiers::SHIFT);
         let keep_goal = matches!(k.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown);
+        if self.quitting {
+            match k.code {
+                KeyCode::Char('q' | 'Q') => self.close(Closed::Killed),
+                KeyCode::Char('h' | 'H') => self.close(Closed::Kept),
+                KeyCode::Esc => self.quitting = false,
+                KeyCode::Char('c') if ctrl => self.quitting = false,
+                _ => {}
+            }
+            return;
+        }
         if self.help {
             self.help = false;
             return;
         }
         if self.update.is_some() {
             if k.code == KeyCode::Char('q') && ctrl {
-                self.quit = true;
+                self.quitting = true;
+                return;
             }
             self.update_key(k);
             return;
@@ -1815,7 +1856,7 @@ impl App {
             self.popup = None;
         }
         match k.code {
-            KeyCode::Char('q') if ctrl => self.quit = true,
+            KeyCode::Char('q') if ctrl => self.quitting = true,
             KeyCode::Char('s') if cmd => {
                 if !self.save_now() {
                     let why = self.save_error.clone().unwrap_or_default();
@@ -1880,7 +1921,59 @@ impl App {
         self.pos_at_row(rows, y, x)
     }
 
+    /// How many rows past the view's top (negative) or bottom the dragging
+    /// pointer is; 0 within it
+    fn drag_past(&self) -> isize {
+        let Some(d) = &self.drag else { return 0 };
+        let y = d.at.1 as isize - self.origin.1 as isize;
+        if y < 0 {
+            y
+        } else {
+            (y - self.height as isize + 1).max(0)
+        }
+    }
+
+    /// Grows the dragged selection to the pointer (`Selecting`): a pointer
+    /// past the view's edge takes the row at that edge
+    fn drag_select(&mut self, rows: &[Vec<Row>]) {
+        let Some(d) = &self.drag else { return };
+        let x = d.at.0.saturating_sub(self.origin.0) as usize;
+        let past = self.drag_past();
+        let p = if past == 0 {
+            let y = (d.at.1 - self.origin.1) as usize;
+            self.pos_at_row(rows, y, x)
+        } else {
+            let edge = if past < 0 { 0 } else { self.height - 1 };
+            let (l, ri) = row_at(rows, row_index(rows, self.top) + edge);
+            Some(Pos::new(l, hit(&rows[l], ri, x, self.doc.lines[l].len())))
+        };
+        if let Some(p) = p.map(|p| self.doc.clamp(p)) {
+            self.select.drag(&mut self.doc, p);
+        }
+    }
+
+    /// While a drag's pointer is past the view's top or bottom, scrolls
+    /// toward it, faster the farther past it is, and grows the selection
+    fn drag_scroll(&mut self) {
+        let past = self.drag_past();
+        if past == 0 || self.drag.as_ref().is_some_and(|d| Instant::now() < d.scroll_at) {
+            return;
+        }
+        let rows = self.rows();
+        self.scroll(&rows, past > 0, 1 + past.unsigned_abs() / 2);
+        if let Some(d) = &mut self.drag {
+            d.scroll_at = Instant::now() + DRAG_SCROLL;
+        }
+        self.drag_select(&rows);
+    }
+
     fn mouse(&mut self, m: MouseEvent) {
+        if self.quitting {
+            if matches!(m.kind, MouseEventKind::Down(_)) {
+                self.quitting = false;
+            }
+            return;
+        }
         // a box the keys go to takes the mouse from the draft too
         if self.extras.is_some() || self.update.is_some() {
             return;
@@ -1914,6 +2007,20 @@ impl App {
             return;
         }
         let rows = self.rows();
+        // Ctrl+click on a link opens it; macOS may turn a Ctrl+click into
+        // a right click
+        if let MouseEventKind::Down(MouseButton::Left | MouseButton::Right) = m.kind {
+            if m.modifiers.contains(KeyModifiers::CONTROL) {
+                let url = self.pos_at(&rows, m.column, m.row).and_then(|p| {
+                    let p = self.doc.clamp(p);
+                    self.an.lines.get(p.line)?.link_at(p.col).map(str::to_string)
+                });
+                if let Some(url) = url {
+                    self.open_link(&url);
+                }
+                return;
+            }
+        }
         // a code block's bar: grabbed where it's pressed (its grey line
         // brings the part in view there first), then dragged
         let bar_at = |s: &Self, row: u16| s.hbars.iter().find(|(y, _)| *y == row).map(|&(_, b)| b);
@@ -1978,45 +2085,73 @@ impl App {
                 self.popup = None;
                 let Some(p) = self.pos_at(&rows, m.column, m.row) else { return };
                 let p = self.doc.clamp(p);
-                let count = match self.click {
-                    Some((t, q, n)) if q.line == p.line && t.elapsed() < Duration::from_millis(400) => n % 3 + 1,
-                    _ => 1,
-                };
-                self.click = Some((Instant::now(), p, count));
                 // the clicked line shows raw from now on; keep the rows
                 // above it where they are
                 self.raw_pin = Some(p.line);
-                match count {
-                    2 => {
-                        let (a, b) = self.doc.word_at(p);
-                        self.doc.anchor = Some(a);
-                        self.doc.cursor = b;
-                    }
-                    3 => {
-                        self.doc.anchor = Some(Pos::new(p.line, 0));
-                        self.doc.cursor = Pos::new(p.line, self.doc.lines[p.line].len());
-                        self.doc.keep_notes_whole();
-                    }
-                    _ => {
-                        self.doc.anchor = Some(p);
-                        self.doc.cursor = p;
-                    }
-                }
+                self.select.press(&mut self.doc, p);
                 self.goal_x = None;
+                self.drag = Some(Drag { at: (m.column, m.row), scroll_at: Instant::now() + DRAG_SCROLL });
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(p) = self.pos_at(&rows, m.column, m.row) {
-                    self.doc.cursor = self.doc.clamp(p);
-                    self.doc.keep_notes_whole();
+                if let Some(d) = &mut self.drag {
+                    d.at = (m.column, m.row);
                 }
+                self.drag_select(&rows);
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                self.drag = None;
                 self.raw_pin = None;
-                if self.doc.anchor == Some(self.doc.cursor) {
-                    self.doc.anchor = None;
-                }
+                self.select.release(&mut self.doc);
             }
             _ => {}
+        }
+    }
+
+    /// Puts the heading with this anchor at the top of the view, the cursor
+    /// at its start
+    fn go_to_anchor(&mut self, anchor: &str) {
+        let anchor = anchor.replace("%20", "-").to_lowercase();
+        let found = heading_anchors(&self.doc.lines, &self.an).into_iter().find(|(_, a)| *a == anchor);
+        let Some((line, _)) = found else {
+            self.toast(&format!("No heading #{anchor} in the draft"));
+            return;
+        };
+        let col = self.an.lines[line].heading_end;
+        self.doc.anchor = None;
+        self.doc.cursor = Pos::new(line, col);
+        self.goal_x = None;
+        let rows = self.rows();
+        let above: usize = rows[..line].iter().map(Vec::len).sum();
+        self.scroll_to_offset(&rows, above);
+    }
+
+    /// Opens a link in its app: a URL as it is, a path from the draft's
+    /// folder
+    fn open_link(&mut self, url: &str) {
+        if let Some(anchor) = url.strip_prefix('#') {
+            self.go_to_anchor(anchor);
+            return;
+        }
+        let target = if url.contains("://") || url.starts_with("mailto:") {
+            url.to_string()
+        } else if url.is_empty() {
+            return;
+        } else {
+            let dir = self.path.parent().unwrap_or(Path::new("."));
+            dir.join(url).to_string_lossy().into_owned()
+        };
+        #[cfg(test)]
+        self.opened.push(target);
+        #[cfg(not(test))]
+        {
+            let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+            use std::process::{Command, Stdio};
+            let child = Command::new(prog).arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+            match child {
+                // waited on so it doesn't linger as a zombie
+                Ok(mut c) => drop(thread::spawn(move || c.wait())),
+                Err(why) => self.toast(&format!("Couldn't open the link: {why}")),
+            }
         }
     }
 
@@ -2185,6 +2320,7 @@ impl App {
     }
 
     fn tick(&mut self) {
+        self.drag_scroll();
         if self.autosave_at().is_some_and(|t| Instant::now() >= t) && self.disk_settle.is_none() {
             self.save_now();
         }
@@ -2274,6 +2410,7 @@ impl App {
             || self.mascot_next.is_some_and(|t| Instant::now() >= t)
             || self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(5))
             || self.agent.as_ref().is_some_and(|a| a.working())
+            || self.drag_past() != 0
     }
 
     /// When the loop next has something to do with no news: autosave, a
@@ -2300,6 +2437,9 @@ impl App {
         }
         if let Some(t) = self.mascot_next {
             at(t);
+        }
+        if let Some(d) = self.drag.as_ref().filter(|_| self.drag_past() != 0) {
+            at(d.scroll_at);
         }
         if let Some(a) = &self.agent {
             if a.working() {
@@ -2421,7 +2561,7 @@ impl App {
             self.tick();
             dirty |= self.shown_state() != before;
         }
-        self.save_now();
+        self.finish();
         Ok(())
     }
 }
@@ -2469,7 +2609,7 @@ fn keybinds(agent: &str, mac: bool) -> Vec<(String, String)> {
             ("Home / End", "line start / end; with Ctrl, draft start / end".to_string())
         },
         (pick("Option / Cmd+Backspace", "Ctrl+Backspace / Ctrl+U"), "delete a word / to the line start".to_string()),
-        ("Ctrl+Q", "quit".to_string()),
+        ("Ctrl+Q", "close: then Q kills the draft, H keeps it".to_string()),
     ]
     .into_iter()
     .map(|(k, d)| (k.to_string(), d))
@@ -2654,6 +2794,167 @@ mod tests {
         let (x, y) = h.find("doc");
         h.click(x, y);
         assert_eq!(h.app.doc.cursor, Pos::new(1, "See [the ".len()));
+    }
+
+    #[test]
+    fn a_ctrl_click_on_a_link_opens_it_and_leaves_the_cursor() {
+        let mut h = Harness::new("x\nSee [the doc](https://x.io/a) or https://y.io/b, [notes](notes.md) end", 80, 8);
+        let ctrl_click = |h: &mut Harness, word: &str| {
+            let (x, y) = h.find(word);
+            let ev = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::CONTROL };
+            h.app.handle(Event::Mouse(ev));
+            h.frame();
+        };
+        let before = h.app.doc.cursor;
+        ctrl_click(&mut h, "doc");
+        ctrl_click(&mut h, "y.io");
+        ctrl_click(&mut h, "notes");
+        ctrl_click(&mut h, "See");
+        let notes = h.path.parent().unwrap().join("notes.md").to_string_lossy().into_owned();
+        assert_eq!(h.app.opened, vec!["https://x.io/a".to_string(), "https://y.io/b".to_string(), notes]);
+        assert_eq!(h.app.doc.cursor, before);
+    }
+
+    #[test]
+    fn a_ctrl_click_on_an_internal_link_goes_to_its_heading() {
+        let mut text = String::from("See [the plan](#the-plan) or [nowhere](#nope)\n");
+        for i in 0..40 {
+            text.push_str(&format!("filler {i}\n"));
+        }
+        text.push_str("## The plan\nbody\n");
+        let mut h = Harness::new(&text, 60, 12);
+        let ctrl_click = |h: &mut Harness, word: &str| {
+            let (x, y) = h.find(word);
+            let ev = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::CONTROL };
+            h.app.handle(Event::Mouse(ev));
+            h.frame()
+        };
+        ctrl_click(&mut h, "nowhere");
+        assert_eq!(h.app.doc.cursor, Pos::new(0, 0), "an unknown anchor goes nowhere");
+        let screen = ctrl_click(&mut h, "plan").join("\n");
+        assert_eq!(h.app.doc.cursor, Pos::new(41, 3));
+        assert!(screen.contains("## The plan") && !screen.contains("filler 30"), "{screen}");
+        assert!(h.app.opened.is_empty());
+    }
+
+    #[test]
+    fn a_drag_after_a_double_click_selects_whole_words() {
+        let mut h = Harness::new("alpha beta gamma\ndelta epsilon zeta", 60, 10);
+        let (bx, by) = h.find("beta");
+        let (ex, ey) = h.find("epsilon");
+        h.click(bx + 1, by);
+        h.mouse(MouseEventKind::Down(MouseButton::Left), bx + 1, by);
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), ex + 2, ey);
+        assert_eq!(h.app.doc.selected_text().as_deref(), Some("beta gamma\ndelta epsilon"));
+        let (ax, ay) = h.find("alpha");
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), ax + 2, ay);
+        assert_eq!(h.app.doc.selected_text().as_deref(), Some("alpha beta"));
+        h.mouse(MouseEventKind::Up(MouseButton::Left), ax + 2, ay);
+    }
+
+    #[test]
+    fn a_drag_after_a_triple_click_selects_whole_lines() {
+        let mut h = Harness::new("one two\nthree four\nfive six", 60, 10);
+        let (x, y) = h.find("four");
+        h.click(x, y);
+        h.click(x, y);
+        h.mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+        let (fx, fy) = h.find("five");
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), fx, fy);
+        assert_eq!(h.app.doc.selected_text().as_deref(), Some("three four\nfive six"));
+        let (ox, oy) = h.find("two");
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), ox, oy);
+        assert_eq!(h.app.doc.selected_text().as_deref(), Some("one two\nthree four"));
+    }
+
+    #[test]
+    fn a_drag_past_the_bottom_scrolls_and_selects_on_while_held() {
+        let mut h = Harness::new(&numbered(100), 40, 12);
+        let (x, y) = h.find("line 2");
+        h.mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+        // the pointer held still on the footer, past the text's last row
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), x, 11);
+        let start = h.app.doc.cursor.line;
+        for _ in 0..5 {
+            h.app.drag.as_mut().unwrap().scroll_at = Instant::now();
+            assert!(h.app.timed());
+            h.app.tick();
+            h.frame();
+        }
+        assert!(h.app.top.0 >= 5, "scrolled: {:?}", h.app.top);
+        assert_eq!(h.app.doc.cursor.line, start + 5);
+        assert_eq!(h.app.doc.anchor, Some(Pos::new(1, 0)));
+        h.mouse(MouseEventKind::Up(MouseButton::Left), x, 11);
+        let top = h.app.top;
+        h.app.tick();
+        assert_eq!(h.app.top, top, "the scrolling stops with the button");
+    }
+
+    #[test]
+    fn ctrl_q_then_q_kills_the_draft_and_its_files() {
+        let mut h = Harness::new("hello", 60, 12);
+        fs::write(reply_path(&h.path), "a reply").unwrap();
+        press(&mut h, KeyCode::Char('q'), KeyModifiers::CONTROL);
+        press(&mut h, KeyCode::Char('q'), KeyModifiers::CONTROL);
+        assert!(h.app.quit);
+        h.app.finish();
+        assert!(!h.path.exists() && !reply_path(&h.path).exists());
+        let name = h.app.name();
+        assert_eq!(
+            h.app.closed_message(Closed::Killed),
+            format!("[draft] killed \"{name}\": the user closed its editor and deleted the draft and the files beside it; no reply needed")
+        );
+    }
+
+    #[test]
+    fn ctrl_q_shows_its_box_and_h_keeps_the_draft() {
+        let mut h = Harness::new("hello", 60, 12);
+        press(&mut h, KeyCode::Char('q'), KeyModifiers::CONTROL);
+        let screen = h.frame().join("\n");
+        assert!(screen.contains("Q  Kill") && screen.contains("H  Hide"), "{screen}");
+        press(&mut h, KeyCode::Char('x'), KeyModifiers::NONE);
+        assert!(!h.app.quit && h.app.doc.text() == "hello", "other keys do nothing");
+        press(&mut h, KeyCode::Char('h'), KeyModifiers::NONE);
+        assert!(h.app.quit);
+        h.app.finish();
+        assert_eq!(fs::read_to_string(&h.path).unwrap(), "hello");
+        assert!(h.app.closed_message(Closed::Kept).starts_with("[draft] closed \""));
+    }
+
+    #[test]
+    fn esc_or_a_click_takes_the_close_box_away() {
+        let mut h = Harness::new("hello", 60, 12);
+        press(&mut h, KeyCode::Char('q'), KeyModifiers::CONTROL);
+        press(&mut h, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!h.app.quitting && !h.app.quit);
+        press(&mut h, KeyCode::Char('q'), KeyModifiers::CONTROL);
+        h.click(3, 3);
+        assert!(!h.app.quitting && !h.app.quit);
+        h.typ("a");
+        assert!(h.app.doc.text().contains('a'), "the draft takes keys again");
+    }
+
+    #[test]
+    fn every_box_that_takes_the_keys_fades_the_draft_behind_it() {
+        let mut h = Harness::new("# Heading\nsome text", 70, 24);
+        let (x, y) = h.find("Heading");
+        let color = |h: &mut Harness| {
+            h.frame();
+            h.term.backend().buffer()[(x, y)].fg
+        };
+        let plain = color(&mut h);
+        let open: [(&str, fn(&mut App)); 4] = [
+            ("keybinds", |a| a.help = true),
+            ("update", |a| a.update = Some(Update::Ask { version: "9.9.9".into(), rebuild: false })),
+            ("close", |a| a.quitting = true),
+            ("extras", |a| a.extras = Some(Offer { items: vec![Extra::Mascot], ticked: vec![true], current: 0, closes: None })),
+        ];
+        for (name, show) in open {
+            show(&mut h.app);
+            assert_ne!(color(&mut h), plain, "{name} fades the draft");
+            (h.app.help, h.app.update, h.app.quitting, h.app.extras) = (false, None, false, None);
+            assert_eq!(color(&mut h), plain, "{name} closed");
+        }
     }
 
     #[test]

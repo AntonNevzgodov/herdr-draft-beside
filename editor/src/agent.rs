@@ -258,6 +258,12 @@ impl Agent {
         Some(id)
     }
 
+    /// Sends a message at once, waiting for it, past any queued: the last
+    /// one, as the editor ends. One that can't go now is dropped.
+    pub fn send_now(&self, msg: &str) -> bool {
+        self.herdr.send(&self.pane, &self.profile.name, msg).is_ok()
+    }
+
     fn flush(&mut self) {
         let Some((_, msg)) = self.pending.front().cloned() else { return };
         self.sending = true;

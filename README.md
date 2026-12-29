@@ -64,7 +64,7 @@ Off macOS (Linux, WSL), Ctrl stands in for Cmd and Alt for Option, Ctrl+A select
 | `Ctrl+Shift+Enter` | Insert a note to the agent, shown in its colour after its mascot (wraps a selection); the agent acts on it at the next save and removes it |
 | `Ctrl+Z` / `Cmd+Z` | Undo, including the agent's edits; `Ctrl+Shift+Z` / `Cmd+Shift+Z` redo |
 | `Ctrl+T` | Switch between rich mode, the text formatted in place (the header says `markdown` or `mrkdwn`), and text mode, the plain text. Markdown (Linear, GitHub, Notion, prompt, markdown) and Slack drafts open in rich mode |
-| `Ctrl+Q` | Close the draft (saves first) |
+| `Ctrl+Q` | Close the draft: then `Q` kills it (deletes it and the files beside it), `H` keeps it |
 | `Ctrl+Shift+?` | Show keybinds: these keys in a popup; the status line only shows this one |
 
 ## Requirements
