@@ -184,7 +184,7 @@ tests/shell/run.sh
 
 ## Releases
 
-A tag `v<version>` (the version in `.claude-plugin/plugin.json`, the same as `editor/Cargo.toml`'s) has GitHub Actions build the editor for macOS and Linux and attach each build, with its checksum, to that release (`.github/workflows/release.yml`). `install.sh` downloads from there.
+`scripts/release.sh`, run on macOS, tags the commit `v<version>` (the version in `.claude-plugin/plugin.json`, the same as `editor/Cargo.toml`'s), builds the editor for macOS and Linux from a clean checkout of the tag, and attaches each build, with its checksum, to that release. `install.sh` downloads from there. On the tag, GitHub Actions checks the versions agree and runs the tests on Linux (`.github/workflows/release.yml`).
 
 ## License
 
